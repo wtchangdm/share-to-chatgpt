@@ -187,10 +187,9 @@ function installDom() {
   setGlobal("window", {
     navigation,
     setInterval: (fn: () => void, ms: number) => track(setInterval(fn, ms)),
-    // Simulate expiration of the four-second deep-link grace without a real sleep.
-    setTimeout: (fn: () => void, ms: number) => track(setTimeout(fn, ms > 3_900 && ms <= 4_000 ? 10 : ms))
+    setTimeout: (fn: () => void, ms: number) => track(setTimeout(fn, ms))
   });
-  const search = `?prompt=${encodeURIComponent(prompt)}`;
+  const search = "";
   setGlobal("location", {
     search,
     get pathname() { return pathname; },
@@ -352,7 +351,7 @@ test("only canonical UUID conversation paths count as persisted", () => {
   assert.equal(isPersistedConversationPath("/"), false);
 });
 
-test("the dispatch marker is consumed without changing the prompt query", () => {
+test("the dispatch marker is consumed leaving the plain home URL", () => {
   const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
   const originalHistory = Object.getOwnPropertyDescriptor(globalThis, "history");
   const replacements: string[] = [];
@@ -361,7 +360,7 @@ test("the dispatch marker is consumed without changing the prompt query", () => 
     value: {
       hash: "#share-to-chatgpt-dispatch=dispatch%2D123",
       pathname: "/",
-      search: `?prompt=${encodeURIComponent(prompt)}`
+      search: ""
     }
   });
   Object.defineProperty(globalThis, "history", {
@@ -376,7 +375,7 @@ test("the dispatch marker is consumed without changing the prompt query", () => 
 
   try {
     assert.equal(takeDispatchId(), "dispatch-123");
-    assert.deepEqual(replacements, [`/?prompt=${encodeURIComponent(prompt)}`]);
+    assert.deepEqual(replacements, ["/"]);
   } finally {
     if (originalLocation) {
       Object.defineProperty(globalThis, "location", originalLocation);
@@ -394,7 +393,7 @@ test("the dispatch marker is consumed without changing the prompt query", () => 
 test("textarea fallback injection is read back with exact prompt verification", () => {
   const dom = installDom();
   try {
-    insertPrompt(dom.textarea as unknown as HTMLTextAreaElement, prompt, () => {});
+    insertPrompt(dom.textarea as unknown as HTMLTextAreaElement, prompt, "", () => {});
 
     assert.equal(dom.textarea.value, prompt);
     assert.equal(dom.textarea.inputEvents.length, 1);
@@ -475,18 +474,32 @@ for (const modelState of ["missing", "disabled"]) {
   });
 }
 
+test("a ready shared tab replaces its existing draft without a grace timer and submits only the new prompt", async () => {
+  let inserted = "";
+  const { dom, assertDispatch } = await scenario({
+    settings: { autoClose: false, expiresAt: Date.now() + 500 },
+    setup(dom) { dom.textarea.value = "Earlier home draft"; },
+    onMessage(type, dom) { if (type === "arm-dispatch") inserted = dom.textarea.value; }
+  });
+  assert.equal(inserted, prompt);
+  assert.equal(dom.textarea.inputEvents.length, 1);
+  assertDispatch(["claim-dispatch", "check-insertion", "arm-dispatch", "complete-dispatch"], 1, [false]);
+});
+
 for (const draft of ["different", " ", "unreadable", "expired", "empty"]) {
   test(`fallback insertion: ${draft} composer`, async () => {
     const { dom, assertDispatch } = await scenario({
-      settings: { autoSubmit: false, expiresAt: Date.now() + (draft === "expired" ? 50 : 10_000) },
+      settings: { autoSubmit: false, expiresAt: Date.now() + (draft === "expired" ? -1 : 500) },
       setup(dom) {
         dom.textarea.value = ["expired", "empty"].includes(draft) ? "" : draft;
         if (draft === "unreadable") dom.useUnreadableComposer();
       }
     });
     assert.equal(dom.richInsertionAttempts, 0);
-    assert.equal(dom.textarea.inputEvents.length, draft === "empty" ? 1 : 0);
-    assertDispatch(draft === "empty" ? ["claim-dispatch", "check-insertion", "complete-dispatch"] : claimFailed, 0);
+    const writable = ["empty", "different", " "].includes(draft);
+    assert.equal(dom.textarea.inputEvents.length, writable ? 1 : 0);
+    if (writable) assert.equal(dom.textarea.value, prompt);
+    assertDispatch(writable ? ["claim-dispatch", "check-insertion", "complete-dispatch"] : claimFailed, 0);
   });
 }
 
@@ -529,8 +542,10 @@ for (const transient of ["partial", "unreadable"]) {
       settings: { autoSubmit: false },
       setup(dom) {
         dom.textarea.value = prompt.slice(0, 4);
+        dom.form.modelButtonAvailable = false;
         dom.useUnreadableComposer(transient === "unreadable");
         setTimeout(() => {
+          dom.form.modelButtonAvailable = true;
           dom.useUnreadableComposer(false);
           dom.textarea.value = prompt;
           dom.mutate();

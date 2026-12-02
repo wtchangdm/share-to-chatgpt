@@ -101,7 +101,7 @@ src/
   hovered-link.ts     Invocation-time hovered-link lookup for the active page
   options-model.ts    Settings load/save behavior and UI state
   options.ts          Local settings UI bindings
-  prompt.ts           Settings normalization and prompt/deep-link construction
+  prompt.ts           Settings normalization and prompt and dispatch URL construction
   selectors.ts        Isolated ChatGPT DOM selectors
   submission.ts       Pure submission-confirmation policy
   types.ts            Settings, dispatch, and message types
@@ -122,7 +122,7 @@ No all-sites permission, paid OpenAI API, ChatGPT `/backend-api/` access, or thi
 1. The service worker reads the target URL and local settings, then applies enabled tracking-parameter cleanup before constructing the prompt.
 2. It generates a random UUID and stores a `pending` dispatch in `chrome.storage.session` before navigation. The payload retains only the generated prompt, tab IDs, timestamps, transition status, and applicable automation flags; it does not duplicate the target URL or retain the source title.
 3. It creates an inactive `about:blank` tab, writes the target tab index before the bound payload, then navigates to ChatGPT. Messages require both bindings. Switching to or away from the target does not affect insertion, submission, or closing.
-4. Navigate to `https://chatgpt.com/?prompt=<encoded prompt>#share-to-chatgpt-dispatch=<UUID>`.
+4. Navigate to `https://chatgpt.com/#share-to-chatgpt-dispatch=<UUID>`.
 5. The content script does nothing in ChatGPT tabs without this marker.
 6. For a marked tab, it removes the hash with `history.replaceState` and claims the matching session payload through extension messaging.
 7. The service worker verifies the sender's bound tab ID and changes the dispatch state to `claimed`.
@@ -144,7 +144,6 @@ A pending or claimed dispatch expires approximately 15 seconds after creation. A
 
 Current bounded phases are:
 
-- Deep-link prefill grace: up to 4 seconds.
 - Prompt injection verification: up to 3 seconds.
 - Submission confirmation: up to 2 seconds.
 - Conversation-persistence and assistant-response detection for auto-close: bounded by the extended dispatch lifetime of approximately 120 seconds from arming.
@@ -199,13 +198,13 @@ Otherwise leave the tab open at timeout. Latch non-empty response detection per 
 
 ## Prompt insertion
 
-Until Send, the marked target must stay on `/`. Track Navigation API entry changes from before claim; an unexpected pathname permanently cancels automation, even if reversed between checks. Wait read-only through partial or unreadable prefills. Only an exactly empty composer needs `check-insertion`: the worker verifies the claim and binding without changing state or extending the lease. After the reply, accept a newly exact prefill without writing. For any write, recheck the same empty composer, route and deadline, including after focus or selection changes that can restore a draft.
+Until Send, the marked target must stay on `/`. Track Navigation API entry changes from before claim; an unexpected pathname permanently cancels automation, even if reversed between checks. An exact prompt needs no write. Otherwise, once a readable composer and its enabled model selector are available, capture its text and request `check-insertion` without a fixed delay. The worker verifies the claim and binding without changing state or extending the lease. Accept a newly exact prompt without writing. Only replace the original text in the same editor: recheck after the reply and after focus or selection changes, respecting the route and deadline. Unreadable content is not a replaceable draft.
 
-If fallback insertion is required:
+When writing to the verified composer:
 
 - A textarea uses the native `HTMLTextAreaElement.prototype.value` setter and an `input` event.
-- For single-line contenteditable input, select the verified empty composer contents and use `document.execCommand("insertText")`. If it remains focused and exactly empty, the paragraph fallback is allowed. Never replace a partial, different, or unreadable native result; observe it read-only until verification times out.
-- For multiline input, prepare the paragraph directly: native multiline insertion can produce unreadable block markup that cannot safely be replaced. Populate a detached paragraph through `innerText` (line breaks become `br` nodes), recheck the empty focused composer and lease, then replace its contents and dispatch `input`. Prompt text is never interpreted as HTML.
+- For single-line contenteditable input, select the verified composer contents and use `document.execCommand("insertText")`. If it remains focused with its original text unchanged, the paragraph fallback is allowed. Never replace a partial, different, or unreadable native result; observe it read-only until verification times out.
+- For multiline input, prepare the paragraph directly: native multiline insertion can produce unreadable block markup that cannot safely be replaced. Populate a detached paragraph through `innerText` (line breaks become `br` nodes), recheck the unchanged focused composer and lease, then replace its contents and dispatch `input`. Prompt text is never interpreted as HTML.
 
 The composer is read back after insertion. Submission is forbidden unless its normalized text exactly equals the expected prompt. Comparison normalizes non-breaking spaces, CRLF line endings, and surrounding whitespace only; internal line breaks and blank lines must match. Collapsed or missing paragraphs do not qualify.
 
@@ -248,9 +247,9 @@ A missing response-start marker or unverified auto-close condition after a confi
 
 - Before navigation, prompts, settings, and dispatch state are held only in local extension storage and memory. Dispatch payloads do not separately retain source titles or duplicate target URLs.
 - The temporary dispatch hash contains only a random UUID and is removed immediately.
-- The prompt remains in the `?prompt=` query because that is the existing deep-link prefill mechanism.
+- Never put the prompt in the navigation URL: ChatGPT can restore a `?prompt=` prefill as the home draft even after successful submission.
 - Runtime messages are accepted only from `https://chatgpt.com/` tabs and are bound to the expected target tab ID.
-- The constructed prompt is sent only to `chatgpt.com` through normal page navigation. No browsing data, prompt, or ChatGPT content is sent to any other service.
+- The constructed prompt is sent only to `chatgpt.com` through the composer, not through navigation. No browsing data, prompt, or ChatGPT content is sent to any other service.
 - Assistant message content is checked only for non-emptiness and is never stored.
 
 ## Manual regression checklist
@@ -273,20 +272,20 @@ Run the cases relevant to a change and report which cases were verified in the c
 - Save append text, send a link, and verify `cleaned URL + two LF line breaks + text`.
 - In Options, change and save every setting, make unsaved edits, then choose **Reset to defaults**. Confirm all fields return to current defaults, automatic closing is enabled, and reopening retains defaults without a separate Save. Repeat reset and confirm unrelated local data and active dispatches remain intact.
 - In a fresh extension profile, confirm Options displays the default Prompt. Clear it, save, reopen Options, and confirm it stays empty and sharing sends only the URL. Existing custom prompts must also remain unchanged after reload.
-- Save Prompt text with multiple paragraphs, blank lines, and single line breaks; verify they survive both prepend and append, deep-link prefill, and fallback insertion. In the current contenteditable editor, verify direct paragraphs, empty-paragraph placeholders, and inline URL labels/icons compare as logical text, without accepting mismatched link targets, missing blank lines, or collapsed text. Repeat with automatic submission disabled, then enabled, verifying one correctly formatted message and no collapsed paragraphs. If exact formatting cannot be verified, confirm the tab stays open without submission.
-- Switch to the target during preparation and keep it selected: the exact prompt should submit once and the tab should close if automatic closing is enabled. Repeat with a different draft: it must survive without submission. Switching to another conversation after confirmation must still prevent closing.
+- Save Prompt text with multiple paragraphs, blank lines, and single line breaks; verify they survive insertion with both prepend and append placement. In the current contenteditable editor, verify direct paragraphs, empty-paragraph placeholders, and inline URL labels/icons compare as logical text, without accepting mismatched link targets, missing blank lines, or collapsed text. Repeat with automatic submission disabled, then enabled, verifying one correctly formatted message and no collapsed paragraphs. If exact formatting cannot be verified, confirm the tab stays open without submission.
+- Switch to the target during preparation and keep it selected: the exact prompt should submit once and the tab should close if automatic closing is enabled. Repeat with a pre-existing text draft: only the new prompt should be submitted. A draft edited during authorization must survive without submission. Switching to another conversation after confirmation must still prevent closing.
 - Trigger two dispatches close together and verify each target tab submits its own prompt once.
 - Log out of ChatGPT or block the composer, dispatch again, and confirm no prompt is submitted, the tab remains open, and a red `!` badge or error appears.
 - Open an unrelated ChatGPT tab and confirm it does not auto-submit anything.
 - Disable automatic submission and confirm the correct prompt is prefilled but not submitted.
 - In a fresh profile, confirm automatic closing is checked. Save it off, reload Options, and confirm it remains off. Disable automatic submission and confirm the closing control is disabled without losing its saved preference. With automatic submission on and the default automatic closing on, confirm the background tab remains open on temporary paths such as `/c/local-chatgpt%3A<UUID>`, then closes after a canonical `/c/<UUID>` path appears while the enabled form-scoped Stop button is present, without waiting for assistant text or the full response. Reopen that exact conversation and verify it loads with a non-empty response.
 - On the observed ChatGPT UI with a form-scoped contenteditable textbox and no composer ID, confirm one submission and automatic closing after a canonical `/c/<UUID>` path and new non-empty assistant markdown appear, even without a recognized Stop button or finalized message IDs. When the app retains an inactive home page or conversation, confirm only the active page supplies the composer and response evidence, and DOM observation follows active-page switches even when the old main remains connected.
-- Repeat with no deep-link prefill and confirm fallback insertion is recognized by ChatGPT, submitted once, and followed by early closing and successful reopening.
+- Starting with an empty composer and again with a synthetic restored home draft, share and verify one submitted turn containing only the new prompt. Open a fresh `https://chatgpt.com/` without a query or marker and verify the submitted prompt is not restored. Repeat with auto-close off. Never clear an unrelated draft.
 - Confirm user text and empty assistant placeholders do not trigger closing; temporary conversation paths without a verified streaming-completion transition remain open.
 - Reload the extension and confirm automation settings retain their saved values.
 
 ## Inherently fragile behavior
 
-ChatGPT's composer markup, React/contenteditable behavior, deep-link prefill support, test IDs, submission controls, and assistant-message attributes are not public APIs. Account-specific experiments, localization, login challenges, or future DOM changes can break these integrations.
+ChatGPT's composer markup, React/contenteditable behavior, test IDs, submission controls, and assistant-message attributes are not public APIs. Account-specific experiments, localization, login challenges, or future DOM changes can break these integrations.
 
 Selector failures must remain narrow and fail closed. When ChatGPT changes its DOM, update `src/selectors.ts` using observed markup rather than adding broad page-wide text matching.

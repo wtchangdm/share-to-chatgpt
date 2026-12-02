@@ -1,6 +1,6 @@
 # Share to ChatGPT privacy policy
 
-Last updated: September 27, 2026
+Last updated: December 1, 2026
 
 Share to ChatGPT is an independent Chrome extension, not an OpenAI product. It sends a page or link URL with your chosen prompt to ChatGPT only when invoked.
 
@@ -16,7 +16,7 @@ The extension uses your signed-in ChatGPT session without reading authentication
 
 ## Transmission
 
-Sharing navigates a background tab to `https://chatgpt.com/` over HTTPS, sending the URL and prompt in the `prompt` query parameter **even when automatic submission is disabled**. Enabled submission sends the verified prompt through ChatGPT's normal interface.
+Sharing navigates a background tab to `https://chatgpt.com/` over HTTPS, with only a temporary dispatch ID in the fragment. The shared URL and prompt are not part of the navigation URL. ChatGPT can access the prompt in its composer **even when automatic submission is disabled**. Enabled submission sends the verified prompt through ChatGPT's normal interface.
 
 OpenAI processes this information under its [privacy policy](https://openai.com/policies/privacy-policy/) and your account settings. ChatGPT may access the linked page; the extension sends only its URL, not a page copy.
 
@@ -28,7 +28,7 @@ Preferences remain until changed, local extension data is cleared, or the extens
 
 Dispatch payloads are removed on completion, final failure, or target-tab closure. They expire after approximately 15 seconds, or approximately 120 seconds from arming an automatic-close request. Cleanup runs during dispatch handling and service-worker startup; worker suspension may delay removal. Chrome clears session storage when the browser session ends or the extension is disabled, reloaded, or updated.
 
-Browser history or ChatGPT may retain the prompt-bearing URL. Clearing extension data, uninstalling, or closing a tab does not delete history or conversations; manage those separately in Chrome and ChatGPT.
+ChatGPT may retain drafts and submitted conversations. Previous versions' prompt-bearing URLs may remain in browser history. Clearing extension data, uninstalling, or closing a tab does not delete history or conversations; manage those separately in Chrome and ChatGPT.
 
 Options can disable submission, closing, or tracking cleanup. Submission and closing default to on; saved on/off choices are preserved. Closing requires submission, does not wait for the full answer, and cannot guarantee continued generation.
 

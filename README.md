@@ -23,7 +23,7 @@ Reload the extension after rebuilding.
 - **Link context menu → Send link to ChatGPT:** share that link.
 - **Command+B** (macOS) / **Ctrl+B** (other platforms): share the hovered link, or the current page if none is hovered. Customize at `chrome://extensions/shortcuts`.
 
-The ChatGPT tab opens in the background. Switching to it does not pause sharing: if automatic closing is on, the tab can close while you are viewing it. The extension won’t replace a different draft. The source badge shows blue `…` while sharing, brief green `✓` on completion, or red `!` on failure. Hover for the failure category; navigation clears the badge.
+The ChatGPT tab opens in the background. Switching to it does not pause sharing: if automatic closing is on, the tab can close while you are viewing it. In the share tab, the extension replaces an existing text draft with your new prompt. It does not clear ordinary ChatGPT tabs. The source badge shows blue `…` while sharing, brief green `✓` on completion, or red `!` on failure. Hover for the failure category; navigation clears the badge.
 
 ### Options
 
@@ -43,10 +43,10 @@ Saved preferences, including empty prompts and disabled automatic closing, are p
 
 ## Privacy and compatibility
 
-- Sharing sends the URL and prompt to ChatGPT **even with automatic submission off**, through the navigation URL. Browser history and ChatGPT may retain them. Do not share confidential links or sensitive text; tracking cleanup is not a sensitive-data scrubber.
+- The shared URL and prompt go into the ChatGPT composer, not the navigation URL. **Even with automatic submission off**, ChatGPT can read or retain the draft. Do not share confidential links or sensitive text; tracking cleanup is not a sensitive-data scrubber.
 - Settings and temporary dispatch state stay in local extension storage. The extension sends data only to ChatGPT, does not upload page content, and never stores assistant responses. The shortcut uses temporary `activeTab` access, not persistent all-sites access. See [PRIVACY.md](PRIVACY.md).
 - The default prompt's memory guidance is not enforced isolation. This extension opens regular chats and does not change ChatGPT settings; the article remains in conversation context. For stronger control, use [Memory settings](https://help.openai.com/en/articles/8590148-memory-in-chatgpt) or manually start a [Temporary Chat](https://help.openai.com/en/articles/8914046-temporary-chat-in-chatgpt).
-- Only the current ChatGPT frontend is supported; DOM and deep-link changes can break integration. Unverified prompts or controls prevent submission; uncertain closing conditions leave the tab open. Early closing cannot guarantee continued generation—disable it if you need the tab to remain open.
+- Only the current ChatGPT frontend is supported; DOM changes can break integration. Unverified prompts or controls prevent submission; uncertain closing conditions leave the tab open. Early closing cannot guarantee continued generation—disable it if you need the tab to remain open.
 - Hovered links work in normal content and open Shadow DOM, not closed Shadow DOM or child frames.
 
 Independent of OpenAI; normal ChatGPT access and usage limits apply.

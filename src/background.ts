@@ -302,7 +302,7 @@ async function createDispatch(
       status: "pending", autoSubmit: settings.autoSubmit, autoClose: settings.autoClose
     };
     await saveDispatch(dispatch);
-    const url = buildChatGPTUrl(prompt, dispatch.id);
+    const url = buildChatGPTUrl(dispatch.id);
     const tab = await chrome.tabs.create({ url: "about:blank", active: false });
     const tabId = tab.id;
     if (tabId === undefined) throw new Error("Chrome did not return an ID for the new ChatGPT tab.");

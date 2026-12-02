@@ -18,7 +18,6 @@ const PERSISTED_CONVERSATION_PATH =
   /^\/c\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i;
 const LOCAL_CONVERSATION_PATH =
   /^\/c\/local-chatgpt%3A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i;
-const PREFILL_GRACE_MS = 4_000;
 const PROMPT_UPDATE_TIMEOUT_MS = 3_000;
 const SUBMISSION_CONFIRM_TIMEOUT_MS = 2_000;
 
@@ -141,9 +140,9 @@ async function sendMessage(message: ContentMessage): Promise<DispatchResponse> {
   return await chrome.runtime.sendMessage(message) as DispatchResponse;
 }
 
-export function insertPrompt(composer: ComposerElement, prompt: string, requireTarget: () => void): void {
+export function insertPrompt(composer: ComposerElement, prompt: string, original: string, requireTarget: () => void): void {
   const canWrite = (): boolean => {
-    if (findComposer() !== composer || readComposerText(composer) !== "") return false;
+    if (findComposer() !== composer || readComposerText(composer) !== original) return false;
     requireTarget();
     return true;
   };
@@ -153,9 +152,9 @@ export function insertPrompt(composer: ComposerElement, prompt: string, requireT
     if (!setter) throw new Error("The native textarea value setter is unavailable.");
     setter.call(composer, prompt);
   } else {
-    const focusedAndEmpty = (): boolean => document.activeElement === composer && canWrite();
+    const focusedAndUnchanged = (): boolean => document.activeElement === composer && canWrite();
     composer.focus({ preventScroll: true });
-    if (!focusedAndEmpty()) return;
+    if (!focusedAndUnchanged()) return;
     // Chromium can turn native multiline insertion into an unreadable block
     // structure. Plan the exact paragraph up front, rather than replacing an
     // unidentifiable draft after native input handlers have run.
@@ -166,16 +165,16 @@ export function insertPrompt(composer: ComposerElement, prompt: string, requireT
       range.selectNodeContents(composer);
       selection.removeAllRanges();
       selection.addRange(range);
-      if (!composer.contains(selection.anchorNode) || !composer.contains(selection.focusNode) || !focusedAndEmpty()) return;
+      if (!composer.contains(selection.anchorNode) || !composer.contains(selection.focusNode) || !focusedAndUnchanged()) return;
       document.execCommand("insertText", false, prompt);
       // A command's boolean return cannot establish ownership of the result.
       // Leave exact, partial, and unreadable text to the read-only verifier.
-      if (!focusedAndEmpty()) return;
+      if (!focusedAndUnchanged()) return;
     }
     const paragraph = document.createElement("p");
     // The native setter creates <br> nodes instead of collapsible newline text.
     paragraph.innerText = prompt;
-    if (!focusedAndEmpty()) return;
+    if (!focusedAndUnchanged()) return;
     composer.replaceChildren(paragraph);
   }
   composer.dispatchEvent(new InputEvent("input", {
@@ -233,32 +232,31 @@ async function preparePrompt(dispatch: DispatchPayload, target: DispatchTarget):
     target.require(deadline);
     return findComposer();
   };
-  if (!await waitFor(readComposer, deadline)) {
-    throw new Error(
-      "ChatGPT composer did not appear before timeout. The user may be logged out, " +
-      "an interstitial may be blocking the page, or ChatGPT's DOM may have changed."
-    );
-  }
-  const readVerifiedComposer = (): ComposerElement | null => {
+  const expected = normalizeComposerText(dispatch.prompt);
+  const ready = await waitFor(() => {
     const composer = readComposer();
-    return composer && composerHasPrompt(composer, dispatch.prompt) ? composer : null;
-  };
-  const prefilled = await waitFor(readVerifiedComposer, Math.min(deadline, Date.now() + PREFILL_GRACE_MS));
-  if (prefilled || readVerifiedComposer()) return;
-  const composer = readComposer();
-  if (!composer || readComposerText(composer) !== "") {
-    throw new Error("No verified empty composer was available for prompt injection.");
-  }
-  // The worker verifies the claim without extending it or authorizing a write
-  // to a replacement editor.
+    if (!composer) return null;
+    const original = readComposerText(composer);
+    if (original === null) return null;
+    if (normalizeComposerText(original) === expected) return { exact: true as const };
+    // Startup can render a textbox before the interactive composer is ready.
+    return isModelSelectorEnabled(composer) ? { exact: false as const, composer, original } : null;
+  }, deadline);
+  if (!ready) throw new Error("ChatGPT composer unavailable for prompt injection before timeout.");
+  if (ready.exact) return;
+  const { composer, original } = ready;
+  // The acknowledgment applies to this editor and draft, not later edits.
   await requireAcknowledgementBy({ type: "check-insertion", dispatchId: dispatch.id }, deadline);
   const current = readComposer();
-  if (current !== composer || readComposerText(composer) !== "") {
-    if (current && composerHasPrompt(current, dispatch.prompt)) return;
-    throw new Error("The empty composer changed while checking prompt insertion.");
+  if (current && composerHasPrompt(current, dispatch.prompt)) return;
+  if (current !== composer || !isModelSelectorEnabled(composer) || readComposerText(composer) !== original) {
+    throw new Error("The composer changed while checking prompt injection.");
   }
-  insertPrompt(composer, dispatch.prompt, () => target.require(deadline));
-  if (!await waitFor(readVerifiedComposer, Math.min(deadline, Date.now() + PROMPT_UPDATE_TIMEOUT_MS))) {
+  insertPrompt(composer, dispatch.prompt, original, () => target.require(deadline));
+  if (!await waitFor(() => {
+    const active = readComposer();
+    return active && composerHasPrompt(active, dispatch.prompt) ? active : null;
+  }, Math.min(deadline, Date.now() + PROMPT_UPDATE_TIMEOUT_MS))) {
     throw new Error("Prompt injection failed; the composer did not contain the expected prompt.");
   }
 }

@@ -45,7 +45,7 @@ globalThis.chrome = {
       assert.equal(pending.status, "pending");
       assert.equal(pending.prompt, url);
       assert.equal(pending.targetTabId, targetTabId);
-      assert.equal(parsed.searchParams.get("prompt"), url);
+      assert.equal(parsed.search, "");
       assert.equal(parsed.hash, `#share-to-chatgpt-dispatch=${dispatchId}`);
       navigated();
     }

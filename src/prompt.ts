@@ -142,9 +142,6 @@ export function buildPrompt(
     : `${optionalText} ${targetUrl}`;
 }
 
-export function buildChatGPTUrl(prompt: string, dispatchId?: string): string {
-  const deepLink = `${CHATGPT_BASE_URL}?prompt=${encodeURIComponent(prompt)}`;
-  return dispatchId
-    ? `${deepLink}#share-to-chatgpt-dispatch=${encodeURIComponent(dispatchId)}`
-    : deepLink;
+export function buildChatGPTUrl(dispatchId: string): string {
+  return `${CHATGPT_BASE_URL}#share-to-chatgpt-dispatch=${encodeURIComponent(dispatchId)}`;
 }

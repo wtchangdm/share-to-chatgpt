@@ -32,7 +32,7 @@ export function checkComposerInsertion(): { checks: number; browser: string } {
     composer.style.whiteSpace = "break-spaces";
     document.body.append(composer);
     try {
-      // Observed live ChatGPT deep-link prefill: paragraphs with an empty
+      // Observed live ChatGPT editor markup: paragraphs with an empty
       // paragraph placeholder, not the single <p> produced by our fallback.
       composer.innerHTML = '<p>First paragraph.</p><p data-empty-paragraph="true">' +
         '<br class="ProseMirror-trailingBreak"></p><p>Second paragraph.</p>';
@@ -121,7 +121,7 @@ export function checkComposerInsertion(): { checks: number; browser: string } {
           form.append(composer);
           const label = `${kind}/${whiteSpace}/fallback=${fallback}`;
           try {
-            // Reset between dispatches: only initially empty composers may be written.
+            // A previously restored draft is replaced, never appended to.
             for (const prompt of [
               "Single-line insertion.",
               buildPrompt("https://example.com/article", {
@@ -132,10 +132,11 @@ export function checkComposerInsertion(): { checks: number; browser: string } {
               "Replacement.\n\nLiteral <b>text</b> & symbols.",
               "Reuse.\n\nFinal paragraph."
             ]) {
-              if (composer instanceof HTMLTextAreaElement) composer.value = "";
-              else composer.replaceChildren();
+              const original = "Previous draft";
+              if (composer instanceof HTMLTextAreaElement) composer.value = original;
+              else composer.textContent = original;
               const before = nativeAttempts;
-              insertPrompt(composer, prompt, () => {});
+              insertPrompt(composer, prompt, original, () => {});
               if (kind === "contenteditable" && !prompt.includes("\n")) {
                 verify(nativeAttempts === before + 1, `${label}: native insertion not attempted`);
                 verify(!!composer.querySelector("p") === fallback, `${label}: unexpected single-line fallback`);
@@ -168,7 +169,7 @@ export function checkComposerInsertion(): { checks: number; browser: string } {
           if (phase === "failed command") { restore(); return false; }
           return nativeExecCommand.apply(document, args);
         };
-        insertPrompt(composer, "Do not overwrite", () => {});
+        insertPrompt(composer, "Do not overwrite", "", () => {});
         verify(composer.innerHTML === markup, `${phase}: existing draft overwritten`);
         verify(attempts === (phase === "focus" ? 0 : 1), `${phase}: unexpected native command count`);
         composer.remove();
@@ -185,7 +186,7 @@ export function checkComposerInsertion(): { checks: number; browser: string } {
         innerText.set!.call(this, value);
         expired = true;
       } });
-      insertPrompt(composerForExpiry, "First\nSecond", () => { if (expired) throw expiry; });
+      insertPrompt(composerForExpiry, "First\nSecond", "", () => { if (expired) throw expiry; });
     } catch (error) {
       if (error !== expiry) throw error;
     } finally {
@@ -203,7 +204,7 @@ export function checkComposerInsertion(): { checks: number; browser: string } {
       if (phase === "focus") composer.addEventListener("focus", switchComposer, { once: true });
       let attempts = 0;
       document.execCommand = () => { attempts += 1; switchComposer(); return false; };
-      insertPrompt(composer, "Single line", () => {});
+      insertPrompt(composer, "Single line", "", () => {});
       verify(findComposer() === replacement, `${phase}: fixture did not change active composer`);
       verify(readComposerText(composer) === "" && replacement.textContent === "Other draft",
         `${phase}: inactive or replacement composer overwritten`);
