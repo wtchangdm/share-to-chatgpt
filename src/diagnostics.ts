@@ -1,8 +1,21 @@
 export const DEFAULT_ACTION_TITLE = "Send this page to ChatGPT";
 
+// Only these fixed messages may be surfaced verbatim in the toolbar.
+export const BEFORE_SEND_TIMEOUT = "timed out before Send; not sent";
+export const READINESS_LOST = "no longer ready; not sent";
+export const UNCONFIRMED_CLICK = "Send clicked; submission could not be confirmed";
+export const ARMED_TIMEOUT = "dispatch timed out; check the ChatGPT tab";
+
 const FAILURE_TITLE = "Share to ChatGPT failed; see the extension console";
 
 export function getFailureActionTitle(error: string): string {
+  switch (error) {
+    case BEFORE_SEND_TIMEOUT:
+    case READINESS_LOST:
+    case UNCONFIRMED_CLICK:
+    case ARMED_TIMEOUT:
+      return `Share to ChatGPT: ${error}`;
+  }
   const normalized = error.toLowerCase();
 
   if (normalized.includes("expected conversation route changed")) {
@@ -19,9 +32,6 @@ export function getFailureActionTitle(error: string): string {
   }
   if (normalized.includes("send button")) {
     return "Share to ChatGPT: Send button unavailable";
-  }
-  if (normalized.includes("submission")) {
-    return "Share to ChatGPT: submission could not be confirmed";
   }
   if (normalized.includes("timed out") || normalized.includes("expired")) {
     return "Share to ChatGPT: dispatch timed out";

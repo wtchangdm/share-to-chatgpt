@@ -54,6 +54,17 @@ export function isModelSelectorEnabled(composer: ComposerElement): boolean {
   return button instanceof HTMLButtonElement && isSendButtonEnabled(button);
 }
 
+export function isChatGPTStartupReady(): boolean {
+  if (document.readyState !== "complete") return false;
+  // This shell control becomes enabled before profile loading finishes.
+  const profile = document.querySelector(
+    'nav[data-app-navigation-rail] button[type="button"][aria-label="Open profile menu"]'
+  );
+  if (!(profile instanceof HTMLButtonElement) || !isSendButtonEnabled(profile)) return false;
+  const busy = profile.getAttribute("aria-busy");
+  return busy === null || busy === "false";
+}
+
 export function findResponseStopButton(composer: ComposerElement): HTMLButtonElement | null {
   const button = findComposerForm(composer)?.querySelector(RESPONSE_STOP_BUTTON_SELECTOR);
   return button instanceof HTMLButtonElement ? button : null;
