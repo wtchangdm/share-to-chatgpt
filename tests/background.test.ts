@@ -97,6 +97,7 @@ test("the background dispatch lifecycle binds, advances, and consumes state", as
     beforeWrite?: (items: Record<string, unknown>) => void | Promise<void>;
     beforeRemove?: (keys: string | string[]) => void;
     beforeTabGet?: () => void;
+    documentProof?: (tabId: number, message: unknown, options: chrome.tabs.MessageSendOptions) => Promise<unknown>;
   } = {};
   t.afterEach(() => { hooks = {}; });
   const storageArea = {
@@ -192,6 +193,9 @@ test("the background dispatch lifecycle binds, advances, and consumes state", as
         hooks.beforeTabGet?.();
         await Promise.resolve(); // Navigation can change the tab before Chrome replies.
         return { id: tabId, active: activeTabs.has(tabId), ...currentLocation } as chrome.tabs.Tab;
+      },
+      async sendMessage(tabId: number, message: unknown, options: chrome.tabs.MessageSendOptions) {
+        return hooks.documentProof?.(tabId, message, options);
       },
       async remove(tabId: number): Promise<void> { closedTabs.push(tabId); },
       onActivated: activations,
@@ -355,6 +359,7 @@ test("the background dispatch lifecycle binds, advances, and consumes state", as
       assertAbsent(`dispatch:${unbound.id}`, `dispatch:${recovered.id}`);
       assert.equal(badge(recovered.sourceTabId!), "✓");
       assert.equal(badge(unbound.sourceTabId!), "!");
+      assert.equal(title(unbound.sourceTabId!), "Share to ChatGPT: timed out before Send; not sent");
     });
     await t.test("a removal event for a stale index cannot consume another tab's live dispatch", async (st) => {
       const valid = seed("correct-removal-owner", 880, "confirmed");
@@ -397,6 +402,7 @@ test("the background dispatch lifecycle binds, advances, and consumes state", as
     const pending = dispatchEntries(session)[0];
     assert.ok(pending);
     assert.equal(pending.status, "pending");
+    assert.equal(pending.expiresAt - pending.createdAt, 20_000);
     assert.equal(pending.autoClose, true);
     assert.equal(pending.sourceTabId, 10);
     assert.equal(pending.targetTabId, 20);
@@ -703,6 +709,16 @@ test("the background dispatch lifecycle binds, advances, and consumes state", as
       assert.equal(badge(1202), "✓");
       assert.equal(badge(202), undefined);
     });
+    for (const [i, phase] of (["claimed", "submitting"] as const).entries()) {
+      await t.test(`expired ${phase} message reports only what the worker knows`, async () => {
+        const d = seed(`expiry-title-${phase}`, 3200 + i, phase, true);
+        await transition(d, "arm-dispatch");
+        const expected = phase === "claimed" ? "Share to ChatGPT: timed out before Send; not sent" :
+          "Share to ChatGPT: dispatch timed out; check the ChatGPT tab";
+        assert.equal(title(d.targetTabId!), expected);
+        assert.equal(title(d.sourceTabId!), expected);
+      });
+    }
     await t.test("confirmation expiry timer consumes without closure", async () => {
       const d = seed("arm-timer", 203, "claimed");
       assert.equal((await transition(d, "arm-dispatch")).ok, true);
@@ -816,7 +832,8 @@ test("the background dispatch lifecycle binds, advances, and consumes state", as
         assert.equal(log.mock.callCount(), index + 1);
         const args = log.mock.calls[index]!.arguments;
         assert.equal(args.length, 1);
-        assert.match(String(args[0]), /close|open/i);
+        const reasons = ["sender path not verified", "current tab path changed", "Chrome tab lookup failed"];
+        assert.equal(args[0], `[Share to ChatGPT] Automatic close skipped: ${reasons[index]}; leaving the tab open.`);
         assert.doesNotMatch(String(args[0]), /private|https?:/i);
       }
     });
@@ -881,6 +898,214 @@ test("the background dispatch lifecycle binds, advances, and consumes state", as
         actual.push(await closeResult(d, path, senderUrl, { status: "complete", ...location }));
       }
       assert.deepEqual(actual, cases.map(([, , expected]) => expected));
+    });
+    const canonical = "/c/00000000-0000-0000-0000-000000000001";
+    const originalDocument = { frameId: 0, documentId: "00000000000000000000000000000002" };
+    for (const [i, mode] of ["pending", "replaced", "same document", "temporary path", "missing document"].entries()) {
+      await t.test(`loading at receipt but complete at lookup: ${mode}`, async () => {
+        const tabId = 1250 + i;
+        const path = mode === "temporary path" ? "/" : canonical;
+        const url = `https://chatgpt.com${path}`;
+        const d = seed(`receipt-${i}`, tabId, "confirmed");
+        navigate(tabId); // This load started before the close request could latch events.
+        let proofs = 0;
+        hooks.documentProof = async (id, _, address) => {
+          assert.equal(id, tabId);
+          assert.deepEqual(address, originalDocument);
+          proofs++;
+          return mode !== "replaced";
+        };
+        const flush = deferredCloses();
+        const completion = sendContentMessage(messageListener!, {
+          type: "complete-dispatch", dispatchId: d.id, closeTab: true, closePath: path
+        }, tabId, url, false, mode === "missing document" ? {} : originalDocument,
+        { status: "loading", ...(mode === "pending" && { pendingUrl: url }) });
+        navigate(tabId, { status: "complete" });
+        currentLocation = { status: "complete", url };
+        assert.deepEqual(await completion, { ok: true });
+        await flush();
+        assert.equal(closedTabs.includes(tabId), mode === "same document");
+        assert.equal(proofs, Number(mode === "replaced" || mode === "same document"));
+        assertAbsent(`dispatch:${d.id}`, `tab-dispatch:${tabId}`);
+      });
+    }
+    async function startLoadingClose(tabId: number, path = canonical,
+      senderDocument: Pick<chrome.runtime.MessageSender, "frameId" | "documentId"> = originalDocument) {
+      const url = `https://chatgpt.com${path}`;
+      currentLocation = { url, status: "loading" };
+      const dispatch = seed(`loading-${tabId}`, tabId, "confirmed");
+      const flush = deferredCloses();
+      assert.deepEqual(await sendContentMessage(messageListener!, {
+        type: "complete-dispatch", dispatchId: dispatch.id, closeTab: true, closePath: path
+      }, tabId, url, false, senderDocument), { ok: true });
+      assertAbsent(`dispatch:${dispatch.id}`, `tab-dispatch:${tabId}`);
+      await flush();
+      return dispatch;
+    }
+    for (const earlyComplete of [false, true]) {
+      await t.test(`loading canonical close proves the original document after completion (early=${earlyComplete})`, async () => {
+        const tabId = 930 + Number(earlyComplete);
+        const calls: unknown[][] = [];
+        let reads = 0;
+        hooks.beforeTabGet = () => {
+          if (++reads === 1 && earlyComplete) navigate(tabId, { status: "complete" });
+        };
+        const proof = gate();
+        hooks.documentProof = async (...args) => { calls.push(args); await proof.wait; return true; };
+        await startLoadingClose(tabId);
+        if (!earlyComplete) {
+          navigate(tabId + 1, { status: "complete" });
+          await tick();
+          assert.equal(calls.length, 0);
+          navigate(tabId, { status: "complete" });
+        }
+        navigate(tabId, { status: "complete" });
+        await tick();
+        assert.deepEqual(calls, [[tabId, { type: "verify-close-document", path: canonical }, originalDocument]]);
+        assert.equal(closedTabs.includes(tabId), false);
+        currentLocation.status = "complete";
+        proof.release();
+        await tick();
+        assert.equal(reads, 2, "a fresh snapshot must follow proof");
+        assert.deepEqual(closedTabs.filter(id => id === tabId), [tabId]);
+      });
+    }
+    for (const [i, mode] of ["complete", "pending", "path changed", "lookup failure", "expired"].entries()) {
+      await t.test(`a long loading wait rechecks Chrome before idle shutdown: ${mode}`, async (st) => {
+        let poll: (() => void) | undefined;
+        st.mock.method(globalThis, "setInterval", (callback: () => void, delay: number) => {
+          assert.equal(delay, 10_000);
+          poll = callback;
+          return 17;
+        });
+        const clear = st.mock.method(globalThis, "clearInterval", () => {});
+        let proofs = 0;
+        let reads = 0;
+        hooks.beforeTabGet = () => { reads++; };
+        hooks.documentProof = async () => { proofs++; return true; };
+        const tabId = 980 + i;
+        const d = await startLoadingClose(tabId);
+        assert.ok(poll, "the load wait must not depend on a dormant worker's in-memory event listener");
+        poll(); poll(); // One Chrome read at a time, never close a still-loading tab.
+        await tick();
+        assert.equal(reads, 2);
+        assert.equal(closedTabs.includes(tabId), false);
+        currentLocation.status = "complete";
+        if (mode === "pending") currentLocation.pendingUrl = "https://chatgpt.com/";
+        if (mode === "path changed") currentLocation.url = "https://chatgpt.com/";
+        if (mode === "lookup failure") hooks.beforeTabGet = () => { throw new Error("private detail"); };
+        if (mode === "expired") st.mock.method(Date, "now", () => d.expiresAt);
+        poll(); // No complete event delivered.
+        await tick();
+        assert.deepEqual(clear.mock.calls.map(call => call.arguments), [[17]]);
+        assert.equal(proofs, Number(mode === "complete"));
+        assert.equal(closedTabs.includes(tabId), mode === "complete");
+        const finalReads = reads;
+        poll(); navigate(tabId, { status: "complete" });
+        await tick();
+        assert.equal(reads, finalReads, "no checks after consumption");
+      });
+    }
+    await t.test("only an exact, canonical loading snapshot and a top-frame sender document permit waiting", async (st) => {
+      const log = st.mock.method(console, "error", () => {});
+      let proofs = 0;
+      hooks.documentProof = async () => { proofs++; return true; };
+      const cases = [
+        ["/", originalDocument, {}], [canonical.replace("/c/", "/c/local-chatgpt%3A"), originalDocument, {}],
+        [canonical, { frameId: 1, documentId: originalDocument.documentId }, {}], [canonical, { frameId: 0 }, {}],
+        [canonical, { documentId: originalDocument.documentId }, {}], [canonical, { frameId: 0, documentId: "" }, {}],
+        [canonical, originalDocument, { pendingUrl: "https://chatgpt.com/" }],
+        [canonical, originalDocument, { url: "https://chatgpt.com/" }], [canonical, originalDocument, { status: "unloaded" }]
+      ] as const;
+      for (const [i, [path, sender, snapshot]] of cases.entries()) {
+        const tabId = 940 + i;
+        hooks.beforeTabGet = () => { Object.assign(currentLocation, snapshot); };
+        await startLoadingClose(tabId, path, sender);
+        assert.equal(log.mock.callCount(), i + 1, `case ${i} must refuse immediately`);
+        currentLocation.status = "complete";
+        navigate(tabId, { status: "complete" });
+        await tick();
+        assert.equal(proofs, 0);
+        assert.equal(closedTabs.includes(tabId), false);
+      }
+    });
+    for (const [i, mode] of ["reload", "away-and-back", "removed", "rebound", "load-timeout", "proof-timeout", "reload-during-proof", "conflicting-complete"].entries()) {
+      await t.test(`loading close releases its wait on ${mode} and ignores late events and replies`, async (st) => {
+        const tabId = 950 + i;
+        const log = st.mock.method(console, "error", () => {});
+        const clear = st.mock.method(globalThis, "clearTimeout", () => {});
+        const proof = gate();
+        let proofs = 0;
+        let reads = 0;
+        hooks.beforeTabGet = () => { reads++; };
+        hooks.documentProof = async () => { proofs++; await proof.wait; return true; };
+        const start = scheduledTimers.length;
+        const startedAt = Date.now();
+        const d = await startLoadingClose(tabId);
+        const deadline = scheduledTimers.slice(start).filter(timer => (timer.delay ?? 0) > 2000);
+        assert.equal(deadline.length, 1, "one deadline spans the event and the reply");
+        assert.ok(deadline[0]!.delay! <= d.expiresAt - startedAt);
+        const duringProof = mode === "proof-timeout" || mode === "reload-during-proof";
+        if (duringProof) {
+          navigate(tabId, { status: "complete" });
+          await tick();
+          assert.equal(proofs, 1);
+        }
+        if (mode.endsWith("timeout")) {
+          st.mock.method(Date, "now", () => d.expiresAt);
+          deadline[0]!.callback();
+        } else if (mode === "conflicting-complete") {
+          tabUpdatedListener!(tabId, { status: "complete" }, { id: tabId, url: "https://chatgpt.com/" } as chrome.tabs.Tab);
+        } else if (mode === "removed") tabRemovedListener!(tabId, { isWindowClosing: false, windowId: 1 });
+        else if (mode === "rebound") sessionChanges.listener?.({ [`tab-dispatch:${tabId}`]: { newValue: "new-owner" } });
+        else if (mode === "away-and-back") {
+          navigate(tabId, { url: "https://chatgpt.com/" });
+          navigate(tabId, { url: `https://chatgpt.com${canonical}` });
+        } else navigate(tabId, { status: "loading" });
+        await tick();
+        assert.equal(clear.mock.callCount(), 1);
+        assert.equal(log.mock.callCount(), 1);
+        proof.release();
+        currentLocation.status = "complete";
+        navigate(tabId, { status: "complete" });
+        deadline[0]!.callback();
+        await tick();
+        assert.equal(log.mock.callCount(), 1);
+        assert.equal(proofs, Number(duringProof));
+        assert.equal(reads, 1);
+        assert.equal(closedTabs.includes(tabId), false);
+      });
+    }
+    await t.test("proof must reply exactly true and a fresh settled lookup must still authorize removal", async (st) => {
+      const log = st.mock.method(console, "error", () => {});
+      for (const [i, mode] of ["false", "object", "error", "loading", "pending", "different-path", "owner", "expired"].entries()) {
+        const tabId = 960 + i;
+        let reads = 0;
+        hooks.beforeTabGet = () => {
+          if (++reads === 2 && mode === "owner") sessionChanges.listener?.({ [`tab-dispatch:${tabId}`]: { newValue: "new-owner" } });
+        };
+        const d = await startLoadingClose(tabId);
+        let calls = 0;
+        hooks.documentProof = async () => {
+          calls++;
+          if (mode === "false") return false;
+          if (mode === "object") return { ok: true };
+          if (mode === "error") throw new Error("private-proof-detail");
+          return true;
+        };
+        currentLocation.status = mode === "loading" ? "loading" : "complete";
+        if (mode === "pending") currentLocation.pendingUrl = currentLocation.url;
+        if (mode === "different-path") currentLocation.url = "https://chatgpt.com/";
+        navigate(tabId, { status: "complete" });
+        const clock = mode === "expired" ? st.mock.method(Date, "now", () => d.expiresAt) : undefined;
+        try { await tick(); } finally { clock?.mock.restore(); }
+        assert.equal(calls, 1);
+        assert.equal(log.mock.callCount(), i + 1);
+        const failedProof = i < 3;
+        assert.equal(reads, failedProof ? 1 : 2);
+        if (failedProof) assert.match(String(log.mock.calls[i]!.arguments[0]), /original document not verified/);
+        assert.equal(closedTabs.includes(tabId), false);
+      }
     });
     await t.test("cleared newer status still suppresses an older target after a fresh worker starts", async () => {
       const older = seed("older-after-restart", 875, "claimed");
@@ -1015,13 +1240,16 @@ async function sendContentMessage(
   message: ContentMessage,
   tabId: number,
   senderUrl = "https://chatgpt.com/",
-  active = false
+  active = false,
+  senderDocument: Pick<chrome.runtime.MessageSender, "frameId" | "documentId"> = {},
+  senderLoad: Pick<chrome.tabs.Tab, "status" | "pendingUrl"> = { status: "complete" }
 ): Promise<DispatchResponse> {
   return await new Promise((resolve, reject) => {
     const keepChannelOpen = listener(message, {
       // Chromium keeps the document's starting URL after same-document navigation.
       url: "https://chatgpt.com/",
-      tab: { id: tabId, url: senderUrl || undefined, active } as chrome.tabs.Tab
+      ...senderDocument,
+      tab: { id: tabId, url: senderUrl || undefined, active, ...senderLoad } as chrome.tabs.Tab
     }, resolve);
     if (keepChannelOpen !== true) {
       reject(new Error("The background listener did not keep the response channel open."));

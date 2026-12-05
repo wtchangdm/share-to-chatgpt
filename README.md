@@ -23,7 +23,7 @@ Reload the extension after rebuilding.
 - **Link context menu → Send link to ChatGPT:** share that link.
 - **Command+B** (macOS) / **Ctrl+B** (other platforms): share the hovered link, or the current page if none is hovered. Customize at `chrome://extensions/shortcuts`.
 
-The ChatGPT tab opens in the background. Switching to it does not pause sharing: if automatic closing is on, the tab can close while you are viewing it. In the share tab, the extension replaces an existing text draft with your new prompt. It does not clear ordinary ChatGPT tabs. The source badge shows blue `…` while sharing, brief green `✓` on completion, or red `!` on failure. Hover for the failure category; navigation clears the badge.
+The ChatGPT tab opens in the background. Switching to it does not pause sharing: if automatic closing is on, the tab can close while you are viewing it. In the share tab, the extension replaces an existing text draft with your new prompt. It does not clear ordinary ChatGPT tabs. The source badge shows blue `…` while sharing, brief green `✓` on completion, or red `!` on failure. Hover over `!` for the reason. “Not sent” means the extension did not click Send. If the title says to check the ChatGPT tab or that submission could not be confirmed, inspect the conversation before sending again. Navigation clears the badge.
 
 ### Options
 
@@ -35,7 +35,7 @@ Right-click the extension icon → **Options**.
 | Placement | After URL | Separates the URL and Prompt with a blank line; before-URL placement uses one space. |
 | Remove tracking parameters | On | Removes [known tracking parameters](spec.md#tracking-parameter-cleanup), preserving other query data and fragments. Disable if cleanup breaks a signed or single-use link. |
 | Automatically submit | On | Turn off to prefill without submitting. |
-| Close automatically | On | Requires automatic submission. Closes once ChatGPT assigns a conversation URL and starts responding; if no canonical URL appears, response completion is the fallback. Waits up to about two minutes, not necessarily for the full answer. |
+| Close automatically | On | Requires automatic submission. Closes once ChatGPT assigns a conversation URL and starts responding. If Chrome is still loading that conversation, waits for the same document to finish loading. If no canonical URL appears, response completion is the fallback. Waits up to about two minutes, not necessarily for the full answer. |
 
 If settings don’t load, choose **Retry loading settings**. Save stays disabled to protect your preferences.
 
@@ -50,6 +50,12 @@ Saved preferences, including empty prompts and disabled automatic closing, are p
 - Hovered links work in normal content and open Shadow DOM, not closed Shadow DOM or child frames.
 
 Independent of OpenAI; normal ChatGPT access and usage limits apply.
+
+### “Your account changed. Send your message again”
+
+ChatGPT can show this warning if the account identity changes between clicking Send and processing the message. This can happen as a new tab finishes loading your account, even if you didn’t switch accounts. A visible user message isn’t proof that ChatGPT started a response.
+
+Before sending, the extension waits for the page to finish loading and ChatGPT’s profile menu to become ready. If readiness can’t be verified in time, it leaves the tab open without sending. If ChatGPT still shows the warning, use **Retry** once in that tab instead of sharing the link again. To send manually, turn off **Automatically submit** in Options.
 
 ## Troubleshooting with a live debug session
 

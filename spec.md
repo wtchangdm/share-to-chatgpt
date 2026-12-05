@@ -140,7 +140,7 @@ The source action shows blue `…` during its latest dispatch, then green `✓` 
 
 Readiness uses `MutationObserver` on `[data-app-shell-active-page="true"] main` (the document until that active main exists), rebinding whenever the active root changes, even if React retains the previous main in the DOM. It observes child/text changes and `disabled`, `aria-disabled`, `contenteditable`, `aria-label`, `type`, and `data-markdown-text-style`, including in-place Send-to-Stop changes. Bounded 250 ms polling covers URL-only changes and missed events; no fixed page-load sleep is used. Success, timeout, and reader failure all release observers and timers.
 
-A pending or claimed dispatch expires approximately 15 seconds after creation. Arming an auto-close dispatch extends its expiry to approximately 120 seconds from that transition; other armed dispatches retain the original expiry. On startup the worker reconciles session indexes and markers with live payloads, consumes expired records, and restores timers for the remaining leases. Each dispatch message and the sweep before a new dispatch also check expiry. Timers provide prompt cleanup while the worker remains active; correctness does not depend on exact timer delivery.
+A pending or claimed dispatch expires approximately 20 seconds after creation. Arming an auto-close dispatch extends its expiry to approximately 120 seconds from that transition; other armed dispatches retain the original expiry. On startup the worker reconciles session indexes and markers with live payloads, consumes expired records, and restores timers for the remaining leases. Each dispatch message and the sweep before a new dispatch also check expiry. Timers provide prompt cleanup while the worker remains active; correctness does not depend on exact timer delivery.
 
 Current bounded phases are:
 
@@ -176,7 +176,9 @@ Use an enabled `button[type="submit"]` inside the composer's form, respecting `d
 
 ### Submission readiness
 
-Before arming and again after the arming reply, require an enabled `button[type="button"][aria-label="Select ChatGPT model"]` in the composer's form, respecting both `disabled` and `aria-disabled`. The observed startup UI can expose an enabled Send button before the model selector appears or becomes enabled. Send alone is not sufficient readiness evidence. Wait within the existing dispatch deadline; do not add a fixed delay or retry a submission.
+Before arming and again after the arming reply, require a fully loaded document (`document.readyState === "complete"`) and an enabled `nav[data-app-navigation-rail] button[type="button"][aria-label="Open profile menu"]` with `aria-busy` absent or `false`. This navigation-rail control is outside the active main: bounded polling covers changes there. The current UI enables it while still busy. Use only its control state, not profile data; this is a startup signal, not proof of server-side authentication. Prefill alone does not wait for it.
+
+Also require an enabled `button[type="button"][aria-label="Select ChatGPT model"]` in the composer's form, respecting both `disabled` and `aria-disabled`. The observed startup UI can expose an enabled Send button before the model selector appears or becomes enabled. Send alone is not sufficient readiness evidence. Wait within the existing dispatch deadline; do not add a fixed delay or retry a submission.
 
 ### Assistant response
 
@@ -215,16 +217,16 @@ Immediately before submission, the content script rechecks that:
 1. The composer exists.
 2. The expected prompt is present.
 3. The scoped Send button exists.
-4. The Send button and scoped model selector are enabled.
+4. The document and profile menu meet the [startup checks](#submission-readiness), and the Send button and scoped model selector are enabled.
 5. The dispatch was successfully armed by the service worker.
 
-After the asynchronous arming reply, the script reacquires the composer, enabled model selector, and enabled Send control and verifies the exact prompt again. The arm reply must carry the matching submitting lease. Check its deadline immediately before clicking and bound the two-second submission confirmation by the same deadline. A change at that boundary fails closed without submitting, retrying, or arming a second time.
+After the asynchronous arming reply, the script rechecks startup readiness, reacquires the composer, enabled model selector, and enabled Send control and verifies the exact prompt again. The arm reply must carry the matching submitting lease. Check its deadline immediately before clicking and bound the two-second submission confirmation by the same deadline. A change at that boundary fails closed without submitting, retrying, or arming a second time.
 
 Invoke the verified Send control once with `button.click()` to preserve button-specific frontend logic and the form submit event. No `form.requestSubmit()`, direct-form fallback, click retry, or synthetic keyboard event.
 
 Submission is confirmed when the composer remains observable and either no longer contains the expected prompt or its Send button becomes disabled. A temporarily missing composer is treated as uncertainty and does not confirm submission. Unreadable composer content is not evidence that the expected prompt was cleared; in that case only an observable disabled Send button can confirm submission.
 
-For auto-close, count non-empty assistant turns before Send and follow the [response-signal policy](#assistant-response). After Send, the home route may advance to a temporary or canonical conversation, and temporary to canonical. Once confirmed, send the exact evidence pathname (never query or response text) only if route, ownership and lease still match. The worker checks that path against both the sender and a fresh `chrome.tabs.get`. Navigation or reload invalidates the request. Remove only the fully loaded, bound tab within its lease, whether active or inactive; Chrome’s check and removal are not atomic. Leave the tab open on uncertainty or timeout. Skip response scans on the Stop fast path, during temporary-path streaming, and whenever auto-close is off.
+For auto-close, count non-empty assistant turns before Send and follow the [response-signal policy](#assistant-response). After Send, the home route may advance to a temporary or canonical conversation, and temporary to canonical. Once confirmed, send the exact evidence pathname (never query or response text) only if route, ownership and lease still match. The worker checks that path against both the sender and a fresh `chrome.tabs.get`. Navigation or reload invalidates the request. Reject a pending navigation even if it is visible only in the sender's tab snapshot. If that snapshot is not known to be complete, or the first `tabs.get` still says loading, the exact canonical path requires original-document proof even if loading finishes during dispatch cleanup. The worker may wait for load completion within the original lease. The Chrome completion event is the fast path. Only while this recovery is pending, the worker also rechecks the bound tab every 10 seconds so normal MV3 idle shutdown does not discard the in-memory request. A forced restart still fails closed; no close authority is persisted or replayed. Before closing, it requires a positive reply from the original top-frame `documentId` on that path and a fresh, fully loaded tab snapshot with unchanged ownership. A new load, path change, missing proof, or expiry leaves the tab open. This recovery never applies to temporary paths and never resubmits. Remove only the fully loaded, bound tab within its lease, whether active or inactive; Chrome’s check and removal are not atomic. Leave the tab open on uncertainty or timeout. Skip response scans on the Stop fast path, during temporary-path streaming, and whenever auto-close is off.
 
 ## Failure behavior
 
@@ -235,13 +237,13 @@ On final failure:
 - Keep the ChatGPT tab open.
 - Log a clear local console error.
 - Show a red `!` badge on the target and on the source if the dispatch still owns its status. If the target has since become the source of a newer dispatch, preserve its newer badge and title.
-- Set a concise per-tab extension-action title describing the failure category without including a URL, prompt, or underlying error detail.
+- Set a concise per-tab extension-action title without including a URL, prompt, or underlying error detail. An automatic share that times out before arming, or whose readiness check fails before the click, was not sent. Report an unconfirmed click only from content-side evidence. On expiry of a `submitting` lease without that evidence, direct the user to check the tab: arming alone does not prove a click.
 - Remove consumed dispatch state.
 - Do not retry submission.
 
 Handle restricted-page shortcut injection, logged-out sessions, interstitials/challenges, missing composer, failed injection, missing/disabled Send, changed selectors, and closely timed dispatches.
 
-A missing response-start marker or unverified auto-close condition after a confirmed submission is nonfatal: the extension logs a console error, consumes the completed dispatch, and leaves the tab open. Once `confirmed` is persisted, even worker expiry or a late failure consumes the dispatch as submitted without a failure badge or automatic close.
+A missing response-start marker or unverified auto-close condition after a confirmed submission is nonfatal: the extension logs a console error, consumes the completed dispatch, and leaves the tab open. When the worker declines a close request, its local error names the failed check without logging tab URLs, dispatch IDs, or Chrome error details. Once `confirmed` is persisted, even worker expiry or a late failure consumes the dispatch as submitted without a failure badge or automatic close.
 
 ## Security and privacy
 
@@ -260,7 +262,7 @@ Run the cases relevant to a change and report which cases were verified in the c
 - On a non-ChatGPT page, click the toolbar button once.
 - Confirm the original tab remains selected throughout.
 - Confirm one background ChatGPT tab opens with the page URL in the composer and submits one initial message.
-- Confirm no Enter key or second click is needed and the ChatGPT tab remains open when auto-close is disabled. During startup, confirm an enabled Send does not trigger submission before the scoped model selector appears and is enabled.
+- Confirm no Enter key or second click is needed and the ChatGPT tab remains open when auto-close is disabled. During startup, confirm an enabled Send does not trigger submission before document load, profile readiness, and the enabled scoped model selector.
 - Right-click a link, choose **Send link to ChatGPT**, and confirm the linked URL—not the current page URL—is submitted.
 - Hover over a link, press the configured shortcut, and confirm the linked URL—not the current page URL—is submitted.
 - Press the shortcut without hovering a link and confirm the current page URL is submitted.

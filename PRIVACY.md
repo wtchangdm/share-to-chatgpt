@@ -26,7 +26,7 @@ There is no developer-operated data server, analytics, advertising, or telemetry
 
 Preferences remain until changed, local extension data is cleared, or the extension is uninstalled. Edit or clear the prompt in Options.
 
-Dispatch payloads are removed on completion, final failure, or target-tab closure. They expire after approximately 15 seconds, or approximately 120 seconds from arming an automatic-close request. Cleanup runs during dispatch handling and service-worker startup; worker suspension may delay removal. Chrome clears session storage when the browser session ends or the extension is disabled, reloaded, or updated.
+Dispatch payloads are removed on completion, final failure, or target-tab closure. They expire after approximately 20 seconds, or approximately 120 seconds from arming an automatic-close request. Cleanup runs during dispatch handling and service-worker startup; worker suspension may delay removal. Chrome clears session storage when the browser session ends or the extension is disabled, reloaded, or updated.
 
 ChatGPT may retain drafts and submitted conversations. Previous versions' prompt-bearing URLs may remain in browser history. Clearing extension data, uninstalling, or closing a tab does not delete history or conversations; manage those separately in Chrome and ChatGPT.
 

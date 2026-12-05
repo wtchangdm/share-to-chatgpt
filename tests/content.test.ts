@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { getEventListeners } from "node:events";
 import {
+  answerCloseDocumentCheck,
   composerHasPrompt,
   createAssistantResponseTracker,
   createAutoCloseCheck,
@@ -10,6 +11,7 @@ import {
   runDispatch,
   takeDispatchId
 } from "../src/content";
+import { getFailureActionTitle } from "../src/diagnostics";
 import { countStartedAssistantMessages } from "../src/selectors";
 import type { CompleteDispatchMessage, ContentMessage, DispatchPayload, DispatchResponse } from "../src/types";
 
@@ -132,6 +134,8 @@ function installDom() {
 
   const button = new FakeButton();
   const form = new FakeForm(button);
+  const startup = { readyState: "complete", profile: new FakeButton(), present: true, busy: false };
+  startup.profile.getAttribute = (name?: string) => name === "aria-busy" && startup.busy ? "true" : null;
   let textarea = new FakeTextarea(form);
   const assistantMessages: FakeAssistantMarkdown[] = [];
   let pathname = "/";
@@ -163,10 +167,14 @@ function installDom() {
     disconnect(): void { observers.delete(this.callback); }
   });
   setGlobal("document", {
+    get readyState() { return startup.readyState; },
     get visibilityState() { return visible ? "visible" : "hidden"; },
     addEventListener: documentEvents.addEventListener.bind(documentEvents),
     removeEventListener: documentEvents.removeEventListener.bind(documentEvents),
     querySelector(selector: string) {
+      if (selector === 'nav[data-app-navigation-rail] button[type="button"][aria-label="Open profile menu"]') {
+        return startup.present ? startup.profile : null;
+      }
       if (unreadable && selector.includes("[contenteditable=")) return richComposer;
       return selector === '[data-app-shell-active-page="true"] main form textarea[name="prompt"]'
         ? textarea : null;
@@ -197,7 +205,7 @@ function installDom() {
   });
 
   return {
-    setGlobal,
+    setGlobal, startup,
     get textarea() { return textarea; },
     replaceTextarea() { return textarea = new FakeTextarea(form); },
     button,
@@ -249,7 +257,7 @@ function claimedDispatch(overrides: Partial<DispatchPayload> = {}): DispatchPayl
     sourceTabId: 10,
     targetTabId: 20,
     createdAt: now,
-    expiresAt: now + 15_000,
+    expiresAt: now + 20_000,
     status: "claimed",
     autoSubmit: true,
     autoClose: true,
@@ -420,6 +428,7 @@ interface Scenario {
 async function scenario({ settings, setup, onSubmit, onMessage }: Scenario) {
   const dom = installDom();
   const messages: string[] = [];
+  let failureTitle: string | undefined;
   const completions: CompleteDispatchMessage[] = [];
   const dispatch = claimedDispatch(settings);
   try {
@@ -433,6 +442,7 @@ async function scenario({ settings, setup, onSubmit, onMessage }: Scenario) {
       messages.push(message.type);
       assert.equal(message.dispatchId, dispatch.id);
       if (message.type === "complete-dispatch") completions.push(message);
+      if (message.type === "fail-dispatch") failureTitle = getFailureActionTitle(message.error);
       const reply = onMessage?.(message.type, dom, dispatch);
       if (reply) return reply;
       if (message.type === "claim-dispatch") return { ok: true, dispatch };
@@ -450,16 +460,70 @@ async function scenario({ settings, setup, onSubmit, onMessage }: Scenario) {
       assert.equal(dom.button.clickCount, clicks, "Send clicks");
       if (closeRequests) assert.deepEqual(completions.map(message => message.closeTab === true), closeRequests);
     }
-    return { dom, assertDispatch, completions };
+    return { dom, assertDispatch, completions, failureTitle };
   } finally {
     dom.restore();
   }
 }
 
+test("the addressed document attests only its current loaded canonical top frame", () => {
+  const dom = installDom();
+  try {
+    dom.setGlobal("chrome", { runtime: { id: "test-extension" } });
+    Object.defineProperty(window, "top", { value: window, configurable: true });
+    const probe = (path: string, id = "test-extension", type = "verify-close-document") => {
+      let reply: boolean | undefined;
+      answerCloseDocumentCheck({ type, path }, { id }, value => { reply = value; });
+      return reply;
+    };
+    dom.setPathname(canonical);
+    assert.equal(probe(canonical), true);
+    assert.equal(probe(canonical, "other"), undefined);
+    assert.equal(probe(canonical, "test-extension", "other"), undefined);
+    assert.equal(probe(canonical.replace("6a76", "1111")), false);
+    dom.setPathname(local);
+    assert.equal(probe(local), false);
+    dom.setPathname(canonical);
+    dom.startup.readyState = "interactive";
+    assert.equal(probe(canonical), false);
+    dom.startup.readyState = "complete";
+    Object.defineProperty(window, "top", { value: {} });
+    assert.equal(probe(canonical), false);
+  } finally { dom.restore(); }
+});
+
 const claimFailed = ["claim-dispatch", "fail-dispatch"];
 const armFailed = ["claim-dispatch", "arm-dispatch", "fail-dispatch"];
 const sent = ["claim-dispatch", "arm-dispatch", "complete-dispatch"];
 const confirmed = ["claim-dispatch", "arm-dispatch", "confirm-dispatch", "complete-dispatch"];
+
+for (const pending of ["document", "profile missing", "profile busy", "profile disabled"]) {
+  test(`startup gate: ${pending} leaves the draft without arming or clicking`, async () => {
+    const { dom, assertDispatch, failureTitle } = await scenario({
+      settings: { autoClose: false, expiresAt: Date.now() + 40 },
+      setup({ startup }) {
+        if (pending === "document") startup.readyState = "interactive";
+        if (pending === "profile missing") startup.present = false;
+        if (pending === "profile busy") startup.busy = true;
+        if (pending === "profile disabled") startup.profile.disabled = true;
+      }
+    });
+    assertDispatch(claimFailed, 0);
+    assert.equal(failureTitle, "Share to ChatGPT: timed out before Send; not sent");
+    assert.equal(dom.textarea.value, prompt);
+  });
+}
+
+test("startup gate: waits for profile readiness outside the observed main before arming", async () => {
+  let readyAtArm = false;
+  const { assertDispatch } = await scenario({
+    settings: { autoClose: false },
+    setup({ startup }) { startup.busy = true; setTimeout(() => { startup.busy = false; }, 5); },
+    onMessage(type, { startup }) { if (type === "arm-dispatch") readyAtArm = !startup.busy; }
+  });
+  assert.equal(readyAtArm, true);
+  assertDispatch(sent, 1, [false]);
+});
 
 for (const modelState of ["missing", "disabled"]) {
   test(`an enabled Send cannot submit while the model control is ${modelState}`, async () => {
@@ -604,14 +668,15 @@ test("a visit during claim does not block fallback insertion", async () => {
   assertDispatch(["claim-dispatch", "check-insertion", "arm-dispatch", "complete-dispatch"], 1);
 });
 
-for (const change of ["prompt", "send-button", "model-button", "canonical", "away and back", "missing lease", "expired lease"]) {
+for (const change of ["prompt", "send-button", "model-button", "profile busy", "canonical", "away and back", "missing lease", "expired lease"]) {
   test(`arming cannot submit after ${change}`, async () => {
-    const { assertDispatch } = await scenario({
+    const { assertDispatch, failureTitle } = await scenario({
       settings: { autoClose: false },
       onMessage(type, dom, dispatch) {
         if (type !== "arm-dispatch") return;
         if (change === "prompt") dom.textarea.value = "Changed during arming";
         if (change === "send-button") dom.button.disabled = true;
+        if (change === "profile busy") dom.startup.busy = true;
         if (change === "model-button") dom.form.modelButton.disabled = true;
         if (change === "canonical") dom.setPathname(canonical);
         if (change === "away and back") { dom.setPathname(local); dom.setPathname("/"); }
@@ -620,6 +685,8 @@ for (const change of ["prompt", "send-button", "model-button", "canonical", "awa
       }
     });
     assertDispatch(armFailed, 0);
+    if (change === "profile busy") assert.equal(failureTitle, "Share to ChatGPT: no longer ready; not sent");
+    if (change === "expired lease") assert.equal(failureTitle, "Share to ChatGPT: timed out before Send; not sent");
   });
 }
 
@@ -641,7 +708,7 @@ test("confirmation uses the arm lease when the original claim expires", async (t
 });
 
 test("confirmation never waits longer than two seconds even on an extended lease", async () => {
-  const { assertDispatch } = await scenario({
+  const { assertDispatch, failureTitle } = await scenario({
     onSubmit(dom) {
       dom.textarea.value = prompt;
       setTimeout(() => { dom.textarea.value = ""; }, 2_050);
@@ -649,6 +716,7 @@ test("confirmation never waits longer than two seconds even on an extended lease
     settings: { expiresAt: Date.now() + 3_000 }
   });
   assertDispatch(armFailed, 1);
+  assert.equal(failureTitle, "Share to ChatGPT: Send clicked; submission could not be confirmed");
 });
 
 test("an unrelated route cannot supply submission confirmation", async () => {

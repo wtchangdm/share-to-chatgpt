@@ -330,7 +330,8 @@ async function withSubmissionFixture<T>(check: (run: RunSubmission, foreground: 
   if (!foreground) throw new Error("The Chromium fixture could not open a foreground tab");
   const fixture = document.createElement("div");
   fixture.setAttribute("data-app-shell-active-page", "true");
-  fixture.innerHTML = '<main><form><textarea name="prompt"></textarea>' +
+  fixture.innerHTML = '<nav data-app-navigation-rail><button type="button" aria-label="Open profile menu"></button></nav>' +
+    '<main><form><textarea name="prompt"></textarea>' +
     '<button type="button" aria-label="Select ChatGPT model">Model</button>' +
     '<button type="submit">Send</button></form></main>';
   document.body.append(fixture);
@@ -397,7 +398,7 @@ async function withSubmissionFixture<T>(check: (run: RunSubmission, foreground: 
     textarea.value = prompt;
     dispatch = {
       id: "benchmark", prompt, status: "claimed", createdAt: Date.now(),
-      expiresAt: Date.now() + 15_000, autoSubmit: true, autoClose
+      expiresAt: Date.now() + 20_000, autoSubmit: true, autoClose
     };
     await runDispatch(dispatch.id);
     if (autoClose) {

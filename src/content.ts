@@ -4,12 +4,14 @@ import {
   findObservationRoot,
   findResponseStopButton,
   findSendButton,
+  isChatGPTStartupReady,
   isModelSelectorEnabled,
   isSendButtonEnabled,
   OBSERVED_ATTRIBUTES,
   readComposerText,
   type ComposerElement
 } from "./selectors";
+import { BEFORE_SEND_TIMEOUT, READINESS_LOST, UNCONFIRMED_CLICK } from "./diagnostics";
 import { isSubmissionConfirmed } from "./submission";
 import type { ContentMessage, DispatchPayload, DispatchResponse } from "./types";
 
@@ -216,7 +218,7 @@ class DispatchTarget {
 
   require(deadline: number): void {
     if (!this.check()) throw new Error("The expected conversation route changed or could not be verified.");
-    if (!(Date.now() < deadline)) throw new Error("Dispatch expired before the operation was verified.");
+    if (!(Date.now() < deadline)) throw new Error(this.clicked ? UNCONFIRMED_CLICK : BEFORE_SEND_TIMEOUT);
   }
 
   beginClick(): void { this.clicked = true; }
@@ -262,6 +264,7 @@ async function preparePrompt(dispatch: DispatchPayload, target: DispatchTarget):
 }
 
 function readReadySubmission(prompt: string): HTMLButtonElement | null {
+  if (!isChatGPTStartupReady()) return null;
   const composer = findComposer();
   if (!composer || !composerHasPrompt(composer, prompt) || !isModelSelectorEnabled(composer)) return null;
   const button = findSendButton(composer);
@@ -296,7 +299,7 @@ async function submitAndObserve(dispatch: DispatchPayload, target: DispatchTarge
     target.require(dispatch.expiresAt);
     return readReadySubmission(dispatch.prompt);
   }, dispatch.expiresAt)) {
-    throw new Error("The expected prompt could not be verified with an enabled model selector and Send button before timeout.");
+    throw new Error(BEFORE_SEND_TIMEOUT);
   }
   target.require(dispatch.expiresAt);
   const armed = await sendMessage({ type: "arm-dispatch", dispatchId: dispatch.id });
@@ -312,7 +315,7 @@ async function submitAndObserve(dispatch: DispatchPayload, target: DispatchTarge
   // prompt captured before the service worker replied, and never re-arm/retry.
   const ready = readReadySubmission(dispatch.prompt);
   if (!ready) {
-    throw new Error("The expected prompt or enabled model/Send controls changed while arming; refusing to submit.");
+    throw new Error(READINESS_LOST);
   }
   const closeCheck = dispatch.autoClose
     ? createAutoCloseCheck(countStartedAssistantMessages())
@@ -343,7 +346,7 @@ async function submitAndObserve(dispatch: DispatchPayload, target: DispatchTarge
     return { controller, evidence };
   }, confirmBy);
   if (!submitted) {
-    throw new Error("Submission could not be confirmed after clicking the Send button.");
+    throw new Error(UNCONFIRMED_CLICK);
   }
   if (submitted === true) return null;
   const { controller, evidence } = submitted;
@@ -396,7 +399,19 @@ export async function runDispatch(dispatchId: string): Promise<void> {
   }
 }
 
+// Stateless responder in the original marked document. Only the worker can
+// authorize a close; this attests neither the dispatch nor the response.
+export function answerCloseDocumentCheck(message: unknown, sender: chrome.runtime.MessageSender, reply: (ok: boolean) => void): void {
+  if (sender.id !== chrome.runtime.id || !message || typeof message !== "object" ||
+      !("type" in message) || message.type !== "verify-close-document") return;
+  reply(window === window.top && document.readyState === "complete" && "path" in message &&
+    message.path === location.pathname && isPersistedConversationPath(location.pathname));
+}
+
 if (typeof location !== "undefined") {
   const dispatchId = takeDispatchId();
-  if (dispatchId) void runDispatch(dispatchId);
+  if (dispatchId) {
+    chrome.runtime.onMessage.addListener(answerCloseDocumentCheck);
+    void runDispatch(dispatchId);
+  }
 }
