@@ -172,7 +172,7 @@ Read textarea values directly. The observed contenteditable editor represents in
 
 ### Send button
 
-Use an enabled `button[type="submit"]` inside the composer's form, respecting `disabled` and `aria-disabled`. Do not depend on localized labels, historical test IDs, or page-wide “Send” text matching.
+Use `button[type="submit"]` inside the composer's form as a readiness and confirmation signal, not a submission target. Check whether it is enabled, respecting `disabled` and `aria-disabled`. Do not depend on localized labels, historical test IDs, or page-wide “Send” text matching.
 
 ### Submission readiness
 
@@ -212,17 +212,9 @@ The composer is read back after insertion. Submission is forbidden unless its no
 
 ## Submission and automatic closing
 
-Immediately before submission, the content script rechecks that:
+After the worker returns the matching `submitting` lease, reacquire the active-page composer. Verify the exact prompt, home route, [startup readiness](#submission-readiness), and enabled form-scoped model selector and Send button before focusing the composer. Focus can run page handlers synchronously: after focus, recheck all of those conditions and require that the same composer is still the active page’s composer and the document’s focused element. If any check fails, leave the tab open without submitting.
 
-1. The composer exists.
-2. The expected prompt is present.
-3. The scoped Send button exists.
-4. The document and profile menu meet the [startup checks](#submission-readiness), and the Send button and scoped model selector are enabled.
-5. The dispatch was successfully armed by the service worker.
-
-After the asynchronous arming reply, the script rechecks startup readiness, reacquires the composer, enabled model selector, and enabled Send control and verifies the exact prompt again. The arm reply must carry the matching submitting lease. Check its deadline immediately before clicking and bound the two-second submission confirmation by the same deadline. A change at that boundary fails closed without submitting, retrying, or arming a second time.
-
-Invoke the verified Send control once with `button.click()` to preserve button-specific frontend logic and the form submit event. No `form.requestSubmit()`, direct-form fallback, click retry, or synthetic keyboard event.
+Check the submitting lease deadline immediately before dispatching one Enter `keydown` to that composer. Do not click Send, submit the form directly, retry the key, or arm again. Dispatching the event is an attempt, not confirmation; bound the two-second confirmation window by the same lease deadline.
 
 Submission is confirmed when the composer remains observable and either no longer contains the expected prompt or its Send button becomes disabled. A temporarily missing composer is treated as uncertainty and does not confirm submission. Unreadable composer content is not evidence that the expected prompt was cleared; in that case only an observable disabled Send button can confirm submission.
 
@@ -237,7 +229,7 @@ On final failure:
 - Keep the ChatGPT tab open.
 - Log a clear local console error.
 - Show a red `!` badge on the target and on the source if the dispatch still owns its status. If the target has since become the source of a newer dispatch, preserve its newer badge and title.
-- Set a concise per-tab extension-action title without including a URL, prompt, or underlying error detail. An automatic share that times out before arming, or whose readiness check fails before the click, was not sent. Report an unconfirmed click only from content-side evidence. On expiry of a `submitting` lease without that evidence, direct the user to check the tab: arming alone does not prove a click.
+- Set a concise per-tab extension-action title without including a URL, prompt, or underlying error detail. An automatic share that times out before arming, or whose readiness check fails before dispatching Enter, was not sent. Report an unconfirmed submission attempt only from content-side evidence. On expiry of a `submitting` lease without that evidence, direct the user to check the tab: arming alone does not prove Enter was dispatched.
 - Remove consumed dispatch state.
 - Do not retry submission.
 
@@ -262,7 +254,7 @@ Run the cases relevant to a change and report which cases were verified in the c
 - On a non-ChatGPT page, click the toolbar button once.
 - Confirm the original tab remains selected throughout.
 - Confirm one background ChatGPT tab opens with the page URL in the composer and submits one initial message.
-- Confirm no Enter key or second click is needed and the ChatGPT tab remains open when auto-close is disabled. During startup, confirm an enabled Send does not trigger submission before document load, profile readiness, and the enabled scoped model selector.
+- Confirm the extension dispatches one Enter `keydown` to the focused composer without clicking Send or requiring user input. The ChatGPT tab must remain open when auto-close is disabled. During startup, confirm an enabled Send does not trigger submission before document load, profile readiness, and the enabled scoped model selector.
 - Right-click a link, choose **Send link to ChatGPT**, and confirm the linked URL—not the current page URL—is submitted.
 - Hover over a link, press the configured shortcut, and confirm the linked URL—not the current page URL—is submitted.
 - Press the shortcut without hovering a link and confirm the current page URL is submitted.

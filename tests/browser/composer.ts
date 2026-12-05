@@ -347,13 +347,26 @@ async function withSubmissionFixture<T>(check: (run: RunSubmission, foreground: 
   let dispatch: DispatchPayload;
   let onArm: (() => void | Promise<void>) | undefined;
   let hookFinished = false;
+  let forbiddenActivation = false;
+  send.addEventListener("click", () => { forbiddenActivation = true; });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
+    forbiddenActivation = true;
+  });
+  form.addEventListener("keyup", () => { forbiddenActivation = true; });
+  form.addEventListener("keydown", (event) => {
+    if (event.target !== textarea || document.activeElement !== textarea ||
+      event.key !== "Enter" || event.code !== "Enter" ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.repeat || event.isComposing ||
+      textarea.value !== dispatch.prompt) {
+      forbiddenActivation = true;
+      return;
+    }
+    event.preventDefault();
     result.submissions += 1;
-    if (textarea.value !== dispatch.prompt) throw new Error("Incorrect submitted prompt");
     textarea.value = "";
     if (dispatch.autoClose) {
-      // The cleared draft confirms the click first; a later mutation wakes response observation.
+      // The cleared draft confirms Enter first; a later mutation wakes response observation.
       queueMicrotask(() => {
         send.replaceWith(stop);
         history.replaceState(null, "", BENCHMARK_CLOSE_PATH);
@@ -394,6 +407,7 @@ async function withSubmissionFixture<T>(check: (run: RunSubmission, foreground: 
   } = {}) => {
     onArm = hook;
     hookFinished = false;
+    forbiddenActivation = false;
     result = { arms: 0, submissions: 0, confirmations: 0, completions: 0, failures: 0 };
     textarea.value = prompt;
     dispatch = {
@@ -405,6 +419,7 @@ async function withSubmissionFixture<T>(check: (run: RunSubmission, foreground: 
       stop.replaceWith(send);
       history.replaceState(null, "", "/");
     }
+    if (forbiddenActivation) throw new Error("Expected only one unmodified Enter keydown on the focused composer");
     if (hook && !hookFinished) throw new Error("The takeover fixture failed before replying to arm");
     if (textarea.value !== (result.submissions === 0 ? prompt : "")) {
       throw new Error("Submission fixture draft mismatch");

@@ -48,6 +48,17 @@ class FakeInputEvent {
   ) {}
 }
 
+class FakeKeyboardEvent extends Event {
+  readonly key: string;
+  readonly code: string;
+
+  constructor(type: string, init: KeyboardEventInit = {}) {
+    super(type, init);
+    this.key = init.key ?? "";
+    this.code = init.code ?? "";
+  }
+}
+
 class FakeButton {
   disabled = false;
   clickCount = 0;
@@ -64,7 +75,7 @@ class FakeButton {
 }
 
 class FakeForm {
-  submittedButtons: FakeButton[] = [];
+  directSubmissions = 0;
   onSubmit: (() => void) | undefined;
   sendButtonAvailable = true;
   stopButtonAvailable = false;
@@ -85,23 +96,28 @@ class FakeForm {
   }
 
   constructor(private readonly button: FakeButton) {
-    button.onClick = () => {
-      this.submittedButtons.push(button);
-      this.onSubmit?.();
-    };
+    button.onClick = () => this.onSubmit?.();
   }
 
-  requestSubmit(button: FakeButton): void {
-    this.submittedButtons.push(button);
-    this.onSubmit?.();
-  }
+  submit(): void { this.directSubmissions++; }
+  requestSubmit(): void { this.directSubmissions++; }
 }
 
 class FakeTextarea {
   private currentValue = "";
   readonly inputEvents: FakeInputEvent[] = [];
 
-  constructor(private readonly form: FakeForm) {}
+  onFocus?: () => void;
+  constructor(
+    private readonly form: FakeForm,
+    private readonly setFocused: (composer: FakeTextarea) => void,
+    private readonly onKey: (composer: FakeTextarea, event: FakeKeyboardEvent) => void
+  ) {}
+
+  focus(): void {
+    this.setFocused(this);
+    this.onFocus?.();
+  }
 
   get value(): string {
     return this.currentValue;
@@ -115,8 +131,9 @@ class FakeTextarea {
     return selector === "form" ? this.form : null;
   }
 
-  dispatchEvent(event: FakeInputEvent): boolean {
-    this.inputEvents.push(event);
+  dispatchEvent(event: FakeInputEvent | FakeKeyboardEvent): boolean {
+    if (event instanceof FakeKeyboardEvent) this.onKey(this, event);
+    else this.inputEvents.push(event);
     return true;
   }
 }
@@ -136,7 +153,13 @@ function installDom() {
   const form = new FakeForm(button);
   const startup = { readyState: "complete", profile: new FakeButton(), present: true, busy: false };
   startup.profile.getAttribute = (name?: string) => name === "aria-busy" && startup.busy ? "true" : null;
-  let textarea = new FakeTextarea(form);
+  let focused: FakeTextarea | null = null;
+  const keyEvents: { type: string; key: string; code: string; focused: boolean; exact: boolean }[] = [];
+  const createTextarea = () => new FakeTextarea(form, composer => { focused = composer; }, (composer, event) => {
+    keyEvents.push({ type: event.type, key: event.key, code: event.code, focused: focused === composer, exact: composer.value === prompt });
+    if (event.type === "keydown" && event.key === "Enter") form.onSubmit?.();
+  });
+  let textarea = createTextarea();
   const assistantMessages: FakeAssistantMarkdown[] = [];
   let pathname = "/";
   let visible = false;
@@ -160,6 +183,7 @@ function installDom() {
   setGlobal("HTMLSpanElement", class {});
   setGlobal("Node", { TEXT_NODE: 3 });
   setGlobal("InputEvent", FakeInputEvent);
+  setGlobal("KeyboardEvent", FakeKeyboardEvent);
   const observers = new Set<() => void>();
   setGlobal("MutationObserver", class {
     constructor(private readonly callback: () => void) {}
@@ -167,6 +191,7 @@ function installDom() {
     disconnect(): void { observers.delete(this.callback); }
   });
   setGlobal("document", {
+    get activeElement() { return focused; },
     get readyState() { return startup.readyState; },
     get visibilityState() { return visible ? "visible" : "hidden"; },
     addEventListener: documentEvents.addEventListener.bind(documentEvents),
@@ -207,7 +232,9 @@ function installDom() {
   return {
     setGlobal, startup,
     get textarea() { return textarea; },
-    replaceTextarea() { return textarea = new FakeTextarea(form); },
+    replaceTextarea() { return textarea = createTextarea(); },
+    blur() { focused = null; },
+    keyEvents,
     button,
     form,
     assistantMessages,
@@ -451,13 +478,14 @@ async function scenario({ settings, setup, onSubmit, onMessage }: Scenario) {
     } } });
     await runDispatch(dispatch.id);
     dom.assertListenersReleased();
-    assert.equal(dom.form.submittedButtons.length, dom.button.clickCount, "only click may submit");
+    assert.equal(dom.button.clickCount, 0, "never click Send");
+    assert.equal(dom.form.directSubmissions, 0, "never use form submission as a fallback");
     for (const message of completions) {
       if (!message.closeTab) assert.equal(Object.hasOwn(message, "closePath"), false);
     }
-    function assertDispatch(sequence: string[], clicks: number, closeRequests?: boolean[]): void {
+    function assertDispatch(sequence: string[], presses: 0 | 1, closeRequests?: boolean[]): void {
       assert.deepEqual(messages, sequence);
-      assert.equal(dom.button.clickCount, clicks, "Send clicks");
+      assert.deepEqual(dom.keyEvents, presses ? [{ type: "keydown", key: "Enter", code: "Enter", focused: true, exact: true }] : []);
       if (closeRequests) assert.deepEqual(completions.map(message => message.closeTab === true), closeRequests);
     }
     return { dom, assertDispatch, completions, failureTitle };
@@ -465,6 +493,14 @@ async function scenario({ settings, setup, onSubmit, onMessage }: Scenario) {
     dom.restore();
   }
 }
+
+test("submission never clicks Send, even when Enter is ignored", async () => {
+  const { assertDispatch } = await scenario({
+    settings: { autoClose: false, expiresAt: Date.now() + 500 },
+    setup(dom) { dom.form.onSubmit = undefined; }
+  });
+  assertDispatch(armFailed, 1);
+});
 
 test("the addressed document attests only its current loaded canonical top frame", () => {
   const dom = installDom();
@@ -498,7 +534,7 @@ const sent = ["claim-dispatch", "arm-dispatch", "complete-dispatch"];
 const confirmed = ["claim-dispatch", "arm-dispatch", "confirm-dispatch", "complete-dispatch"];
 
 for (const pending of ["document", "profile missing", "profile busy", "profile disabled"]) {
-  test(`startup gate: ${pending} leaves the draft without arming or clicking`, async () => {
+  test(`startup gate: ${pending} leaves the draft without arming or pressing Enter`, async () => {
     const { dom, assertDispatch, failureTitle } = await scenario({
       settings: { autoClose: false, expiresAt: Date.now() + 40 },
       setup({ startup }) {
@@ -629,8 +665,10 @@ test("post-insertion verification observes a partial render without writing agai
       dom.textarea.value = "";
       const dispatch = dom.textarea.dispatchEvent.bind(dom.textarea);
       dom.textarea.dispatchEvent = (event) => {
-        dom.textarea.value = prompt.slice(0, 4);
-        setTimeout(() => { dom.textarea.value = prompt; dom.mutate(); }, 0);
+        if (event.type === "input") {
+          dom.textarea.value = prompt.slice(0, 4);
+          setTimeout(() => { dom.textarea.value = prompt; dom.mutate(); }, 0);
+        }
         return dispatch(event);
       };
     }
@@ -690,6 +728,26 @@ for (const change of ["prompt", "send-button", "model-button", "profile busy", "
   });
 }
 
+for (const change of ["focus lost", "draft changed", "composer replaced", "Send disabled", "away and back"]) {
+  test(`composer focus before Enter fails closed: ${change}`, async () => {
+    const { dom, assertDispatch } = await scenario({
+      settings: { autoClose: false },
+      onMessage(type, dom) {
+        if (type !== "arm-dispatch") return;
+        dom.textarea.onFocus = () => {
+          if (change === "focus lost") dom.blur();
+          if (change === "draft changed") dom.textarea.value = "Changed by focus handler";
+          if (change === "composer replaced") dom.replaceTextarea().value = prompt;
+          if (change === "Send disabled") dom.button.disabled = true;
+          if (change === "away and back") { dom.setPathname(local); dom.setPathname("/"); }
+        };
+      }
+    });
+    assertDispatch(armFailed, 0);
+    assert.equal(dom.textarea.value, change === "draft changed" ? "Changed by focus handler" : prompt);
+  });
+}
+
 test("confirmation uses the arm lease when the original claim expires", async (t) => {
   const now = Date.now();
   let clock = now;
@@ -716,7 +774,7 @@ test("confirmation never waits longer than two seconds even on an extended lease
     settings: { expiresAt: Date.now() + 3_000 }
   });
   assertDispatch(armFailed, 1);
-  assert.equal(failureTitle, "Share to ChatGPT: Send clicked; submission could not be confirmed");
+  assert.match(failureTitle ?? "", /^Share to ChatGPT: (?!.*click).*submission could not be confirmed$/i);
 });
 
 test("an unrelated route cannot supply submission confirmation", async () => {
@@ -857,7 +915,7 @@ for (const path of [`${local}/`, `/c/${canonical.slice(3).toUpperCase()}/`]) {
 }
 
 for (const mode of ["streaming locally", "local completion", "canonical while streaming"]) {
-  test(`auto-close after one Send click: ${mode}`, async () => {
+  test(`auto-close after one Enter keydown: ${mode}`, async () => {
     const { dom, assertDispatch } = await scenario({
       settings: { expiresAt: Date.now() + 700 },
       onSubmit(dom) {

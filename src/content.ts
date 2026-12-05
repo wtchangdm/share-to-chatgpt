@@ -11,7 +11,7 @@ import {
   readComposerText,
   type ComposerElement
 } from "./selectors";
-import { BEFORE_SEND_TIMEOUT, READINESS_LOST, UNCONFIRMED_CLICK } from "./diagnostics";
+import { BEFORE_SEND_TIMEOUT, READINESS_LOST, UNCONFIRMED_SUBMISSION } from "./diagnostics";
 import { isSubmissionConfirmed } from "./submission";
 import type { ContentMessage, DispatchPayload, DispatchResponse } from "./types";
 
@@ -191,7 +191,7 @@ export function insertPrompt(composer: ComposerElement, prompt: string, original
 // between checks still invalidates the dispatch.
 class DispatchTarget {
   private owned = true;
-  private clicked = false;
+  private attempted = false;
   private path = "/";
   private readonly navigation = (window as Window & { navigation?: EventTarget }).navigation;
 
@@ -202,7 +202,7 @@ class DispatchTarget {
 
   private acceptsPath(next: string): boolean {
     if (next === this.path) return true;
-    if (!this.clicked) return false;
+    if (!this.attempted) return false;
     if (this.path === "/") return LOCAL_CONVERSATION_PATH.test(next) || isPersistedConversationPath(next);
     return LOCAL_CONVERSATION_PATH.test(this.path) && isPersistedConversationPath(next);
   }
@@ -218,10 +218,10 @@ class DispatchTarget {
 
   require(deadline: number): void {
     if (!this.check()) throw new Error("The expected conversation route changed or could not be verified.");
-    if (!(Date.now() < deadline)) throw new Error(this.clicked ? UNCONFIRMED_CLICK : BEFORE_SEND_TIMEOUT);
+    if (!(Date.now() < deadline)) throw new Error(this.attempted ? UNCONFIRMED_SUBMISSION : BEFORE_SEND_TIMEOUT);
   }
 
-  beginClick(): void { this.clicked = true; }
+  beginSubmission(): void { this.attempted = true; }
 
   dispose(): void {
     this.navigation?.removeEventListener("currententrychange", this.check);
@@ -263,12 +263,12 @@ async function preparePrompt(dispatch: DispatchPayload, target: DispatchTarget):
   }
 }
 
-function readReadySubmission(prompt: string): HTMLButtonElement | null {
+function readReadySubmission(prompt: string): ComposerElement | null {
   if (!isChatGPTStartupReady()) return null;
   const composer = findComposer();
   if (!composer || !composerHasPrompt(composer, prompt) || !isModelSelectorEnabled(composer)) return null;
   const button = findSendButton(composer);
-  return button && isSendButtonEnabled(button) ? button : null;
+  return button && isSendButtonEnabled(button) ? composer : null;
 }
 
 async function requireAcknowledgementBy(
@@ -317,14 +317,23 @@ async function submitAndObserve(dispatch: DispatchPayload, target: DispatchTarge
   if (!ready) {
     throw new Error(READINESS_LOST);
   }
+  if (document.activeElement !== ready) {
+    ready.focus({ preventScroll: true });
+    if (document.activeElement !== ready || readReadySubmission(dispatch.prompt) !== ready) {
+      throw new Error(READINESS_LOST);
+    }
+  }
   const closeCheck = dispatch.autoClose
     ? createAutoCloseCheck(countStartedAssistantMessages())
     : null;
-  // Invoke button-specific frontend handlers as well as the form's submit event.
+  // Use the editor's submit path; a programmatic Send click can leave a home draft.
   target.require(deadline);
   const confirmBy = Math.min(deadline, Date.now() + SUBMISSION_CONFIRM_TIMEOUT_MS);
-  target.beginClick();
-  ready.click();
+  target.beginSubmission();
+  ready.dispatchEvent(new KeyboardEvent("keydown", {
+    key: "Enter", code: "Enter", keyCode: 13, which: 13,
+    bubbles: true, cancelable: true, composed: true
+  }));
 
   const submitted = await waitFor(() => {
     target.require(confirmBy);
@@ -346,7 +355,7 @@ async function submitAndObserve(dispatch: DispatchPayload, target: DispatchTarge
     return { controller, evidence };
   }, confirmBy);
   if (!submitted) {
-    throw new Error(UNCONFIRMED_CLICK);
+    throw new Error(UNCONFIRMED_SUBMISSION);
   }
   if (submitted === true) return null;
   const { controller, evidence } = submitted;

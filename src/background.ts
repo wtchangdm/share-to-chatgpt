@@ -273,7 +273,7 @@ async function consumeAfterError(dispatch: DispatchPayload, error: string): Prom
 }
 
 function consumeExpired(dispatch: DispatchPayload): Promise<void> {
-  // Arming authorizes a click; it is not evidence that the click happened.
+  // Arming authorizes submission; it is not evidence that submission was attempted.
   const beforeSend = dispatch.status === "pending" || dispatch.status === "claimed";
   const reason = beforeSend && dispatch.autoSubmit ? BEFORE_SEND_TIMEOUT :
     dispatch.status === "submitting" ? ARMED_TIMEOUT : "Dispatch expired.";
@@ -430,7 +430,7 @@ async function handleContentMessage(
   }
   if (Date.now() >= dispatch.expiresAt) {
     if (dispatch.status === "submitting" && message.type === "fail-dispatch") {
-      // Unlike the expiry timer, the content script observed its click boundary.
+      // Unlike the expiry timer, the content script observed its submission attempt.
       await consumeAfterError(dispatch, message.error);
     } else await consumeExpired(dispatch);
     if (dispatch.status === "confirmed" &&
