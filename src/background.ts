@@ -7,8 +7,6 @@ import {
   findExpiredDispatches
 } from "./dispatch-policy";
 import {
-  ARMED_TIMEOUT,
-  BEFORE_SEND_TIMEOUT,
   DEFAULT_ACTION_TITLE,
   getFailureActionTitle
 } from "./diagnostics";
@@ -27,9 +25,8 @@ const TAB_PREFIX = "tab-dispatch:";
 const SOURCE_STATUS_PREFIX = "source-status:";
 const LEGACY_ACTIVATION_PREFIX = "target-activated:";
 const SUPERSEDED_PREFIX = "target-superseded:";
-const DISPATCH_TIMEOUT_MS = 20_000;
+const DISPATCH_TIMEOUT_MS = 15_000;
 const AUTO_CLOSE_RESPONSE_TIMEOUT_MS = 120_000;
-const LOAD_STATUS_RECHECK_MS = 10_000;
 const SUCCESS_BADGE_MS = 2_000;
 const PROGRESS_ACTION_TITLE = "Share to ChatGPT: dispatch in progress";
 const SUBMITTED_ACTION_TITLE = "Share to ChatGPT: prompt submitted";
@@ -42,25 +39,15 @@ const dispatchQueues = new Map<string, Promise<void>>();
 interface TargetWatch {
   id: string;
   consuming?: boolean;
-  closing?: CloseAttempt;
+  closing?: boolean;
 }
 const targetWatches = new Map<number, TargetWatch>();
 let bindingsRecovered = false;
 
-interface CloseAttempt {
-  tabId: number;
-  path: string;
-  documentId?: string;
-  needsDocumentProof: boolean;
-  deferred?: boolean;
-  onLoaded?: () => void;
-  cancelWait?: (reason: SkippedCloseReason) => void;
-}
+interface CloseAttempt { tabId: number; path: string; deferred?: boolean }
 // Membership means no navigation has invalidated this request since its receipt.
 const closeAttempts = new Set<CloseAttempt>();
-const UUID_PATTERN = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
-const CANONICAL_CLOSE_PATH = new RegExp(`^/c/${UUID_PATTERN}/?$`, "i");
-const LOCAL_CLOSE_PATH = new RegExp(`^/c/local-chatgpt%3A${UUID_PATTERN}/?$`, "i");
+const CLOSE_CONVERSATION_PATH = /^\/c\/(?:local-chatgpt%3A)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i;
 
 type SourceStatusOwner = Pick<DispatchPayload, "id" | "sourceTabId">;
 
@@ -131,7 +118,6 @@ function queueSourceStatus(tabId: number, update: () => Promise<void>): Promise<
 function watchTarget(tabId: number, id: string): TargetWatch {
   let watch = targetWatches.get(tabId);
   if (watch?.id !== id) {
-    watch?.closing?.cancelWait?.("tab ownership changed");
     watch = { id };
     targetWatches.set(tabId, watch);
   }
@@ -272,19 +258,14 @@ async function consumeAfterError(dispatch: DispatchPayload, error: string): Prom
   await finishDispatch(dispatch);
 }
 
-function consumeExpired(dispatch: DispatchPayload): Promise<void> {
-  // Arming authorizes a click; it is not evidence that the click happened.
-  const beforeSend = dispatch.status === "pending" || dispatch.status === "claimed";
-  const reason = beforeSend && dispatch.autoSubmit ? BEFORE_SEND_TIMEOUT :
-    dispatch.status === "submitting" ? ARMED_TIMEOUT : "Dispatch expired.";
-  return consumeAfterError(dispatch, reason);
-}
-
-async function expireDispatch(dispatchId: string): Promise<void> {
+async function expireDispatch(
+  dispatchId: string,
+  error = "Dispatch timed out before submission completed."
+): Promise<void> {
   await queueDispatch(dispatchId, async () => {
     const dispatch = await getDispatch(dispatchId);
     if (dispatch && Date.now() >= dispatch.expiresAt) {
-      await consumeExpired(dispatch);
+      await consumeAfterError(dispatch, error);
     }
   });
 }
@@ -321,7 +302,7 @@ async function createDispatch(
       status: "pending", autoSubmit: settings.autoSubmit, autoClose: settings.autoClose
     };
     await saveDispatch(dispatch);
-    const url = buildChatGPTUrl(dispatch.id);
+    const url = buildChatGPTUrl(prompt, dispatch.id);
     const tab = await chrome.tabs.create({ url: "about:blank", active: false });
     const tabId = tab.id;
     if (tabId === undefined) throw new Error("Chrome did not return an ID for the new ChatGPT tab.");
@@ -429,10 +410,7 @@ async function handleContentMessage(
     return { ok: false, error: "Dispatch target binding is no longer valid." };
   }
   if (Date.now() >= dispatch.expiresAt) {
-    if (dispatch.status === "submitting" && message.type === "fail-dispatch") {
-      // Unlike the expiry timer, the content script observed its click boundary.
-      await consumeAfterError(dispatch, message.error);
-    } else await consumeExpired(dispatch);
+    await consumeAfterError(dispatch, "Dispatch expired.");
     if (dispatch.status === "confirmed" &&
         (message.type === "complete-dispatch" || message.type === "fail-dispatch")) {
       return { ok: true };
@@ -472,22 +450,18 @@ async function handleContentMessage(
     }
 
     if (dispatch.status !== "confirmed" || !close || !closeAttempts.has(close)) {
-      if (message.closeTab) logSkippedClose(
-        dispatch.status !== "confirmed" ? "submission not confirmed" :
-        close ? "navigation invalidated the request" :
-        sender.tab.pendingUrl !== undefined ? "navigation pending" : "sender path not verified"
-      );
+      if (message.closeTab) logSkippedClose();
       await finishDispatch(dispatch);
     } else {
       // Retain target identity through cleanup and the response-channel handoff.
-      watch.closing = close;
+      watch.closing = true;
       try {
         await finishDispatch(dispatch);
         const { expiresAt } = dispatch;
         close.deferred = true;
         setTimeout(() => { runBackground(closeIfUnchanged(close, expiresAt, watch)); }, 0);
       } catch (error) {
-        delete watch.closing;
+        watch.closing = false;
         if (!await getDispatch(watch.id)) forgetTarget(tabId, watch.id);
         throw error;
       }
@@ -503,99 +477,30 @@ function chatGPTPath(url: string | undefined): string | undefined {
   return url?.startsWith("https://chatgpt.com/") ? new URL(url).pathname : undefined;
 }
 
-type SkippedCloseReason = "submission not confirmed" | "sender path not verified" | "navigation invalidated the request" |
-  "tab ownership changed" | "tab not fully loaded" | "navigation pending" | "current tab path changed" |
-  "lease expired" | "Chrome tab lookup failed" | "Chrome tab removal failed" | "original document not verified";
-
-function logSkippedClose(reason: SkippedCloseReason): void {
-  console.error(`[Share to ChatGPT] Automatic close skipped: ${reason}; leaving the tab open.`);
-}
-
-function closeLocationMismatch(tab: chrome.tabs.Tab, path: string): SkippedCloseReason | undefined {
-  // A pending destination outside our host permission need not expose pendingUrl.
-  if (tab.pendingUrl !== undefined) return "navigation pending";
-  if (chatGPTPath(tab.url) !== path) return "current tab path changed";
-  return undefined;
-}
-
-// Both the load event and its document-targeted proof share the original deadline.
-function verifyAfterLoad(close: CloseAttempt, documentId: string, expiresAt: number, loaded: boolean): Promise<SkippedCloseReason | undefined> {
-  return new Promise(resolve => {
-    const finish = (reason?: SkippedCloseReason) => {
-      if (close.cancelWait !== finish) return;
-      clearTimeout(timer);
-      clearInterval(recheck);
-      delete close.cancelWait;
-      delete close.onLoaded;
-      resolve(reason);
-    };
-    const timer = setTimeout(() => finish("lease expired"), expiresAt - Date.now());
-    close.cancelWait = finish;
-    const prove = async () => {
-      delete close.onLoaded; // Repeated complete events cannot issue another proof.
-      if (!(Date.now() < expiresAt)) return finish("lease expired");
-      try {
-        const reply: unknown = await chrome.tabs.sendMessage(close.tabId, { type: "verify-close-document", path: close.path },
-          { frameId: 0, documentId });
-        finish(reply === true ? undefined : "original document not verified");
-      } catch { finish("original document not verified"); }
-    };
-    // A JS timer alone does not keep an MV3 worker alive. Revalidate this tab
-    // before Chrome's idle cutoff, only while its bounded close is outstanding.
-    let reading = false;
-    const poll = async () => {
-      if (reading || close.cancelWait !== finish) return;
-      if (!(Date.now() < expiresAt)) return finish("lease expired");
-      reading = true;
-      try {
-        const tab = await chrome.tabs.get(close.tabId);
-        if (close.cancelWait !== finish) return;
-        const mismatch = closeLocationMismatch(tab, close.path);
-        if (mismatch) finish(mismatch);
-        else if (tab.status === "complete") close.onLoaded?.();
-        else if (tab.status !== "loading") finish("tab not fully loaded");
-      } catch { finish("Chrome tab lookup failed"); }
-      finally { reading = false; }
-    };
-    const recheck = setInterval(() => { void poll(); }, LOAD_STATUS_RECHECK_MS);
-    if (loaded) void prove();
-    else close.onLoaded = () => { void prove(); };
-  });
+function logSkippedClose(): void {
+  console.error("[Share to ChatGPT] Automatic close not verified; leaving the tab open.");
 }
 
 async function closeIfUnchanged(close: CloseAttempt, expiresAt: number, watch: TargetWatch): Promise<void> {
-  const { tabId, path, documentId } = close;
-  let chromeFailure: SkippedCloseReason = "Chrome tab lookup failed";
+  const { tabId, path } = close;
+  let removed = false;
   try {
-    if (!closeAttempts.has(close)) return logSkippedClose("navigation invalidated the request");
-    // Chrome may deliver complete before resolving the first (still loading) snapshot.
-    let loaded = false;
-    if (documentId) close.onLoaded = () => { loaded = true; };
-    for (let proved = false; ; proved = true) {
-      const tab = await chrome.tabs.get(tabId);
-      if (!closeAttempts.has(close)) return logSkippedClose("navigation invalidated the request");
-      if (targetWatches.get(tabId) !== watch) return logSkippedClose("tab ownership changed");
-      const mismatch = closeLocationMismatch(tab, path);
-      if (mismatch) return logSkippedClose(mismatch);
-      if (!(Date.now() < expiresAt)) return logSkippedClose("lease expired");
-      const complete = tab.status === "complete";
-      if (complete && (proved || !close.needsDocumentProof)) {
-        chromeFailure = "Chrome tab removal failed";
-        await chrome.tabs.remove(tabId);
-        return;
-      }
-      if (proved || (!complete && tab.status !== "loading")) return logSkippedClose("tab not fully loaded");
-      if (!documentId) return logSkippedClose("original document not verified");
-      const refused = await verifyAfterLoad(close, documentId, expiresAt, complete || loaded);
-      if (refused) return logSkippedClose(refused);
+    if (!closeAttempts.has(close)) return;
+    const tab = await chrome.tabs.get(tabId);
+    // A pending destination outside our host permission need not expose pendingUrl.
+    if (closeAttempts.has(close) && targetWatches.get(tabId) === watch &&
+        tab.status === "complete" && tab.pendingUrl === undefined && chatGPTPath(tab.url) === path &&
+        Date.now() < expiresAt) {
+      await chrome.tabs.remove(tabId);
+      removed = true;
     }
   } catch {
     // Chrome's error may include the URL or other private details.
-    logSkippedClose(chromeFailure);
   } finally {
+    if (!removed) logSkippedClose();
     closeAttempts.delete(close);
-    delete watch.closing;
-    if (targetWatches.get(tabId) === watch) forgetTarget(tabId, watch.id);
+    watch.closing = false;
+    forgetTarget(tabId, watch.id);
   }
 }
 
@@ -667,7 +572,7 @@ async function reconcileDispatch(id: string, tabs: Set<number>): Promise<void> {
     if (binding !== id) return consumeAfterError(dispatch, "The target tab binding was revoked.");
     watchTarget(target, id);
   }
-  if (Date.now() >= dispatch.expiresAt) await consumeExpired(dispatch);
+  if (Date.now() >= dispatch.expiresAt) await consumeAfterError(dispatch, "Removed an expired dispatch during cleanup.");
   else scheduleExpiration(dispatch);
 }
 
@@ -675,7 +580,10 @@ async function cleanExpiredDispatches(): Promise<void> {
   const entries = await chrome.storage.session.get(null);
   const expired = findExpiredDispatches(entries, Date.now());
 
-  await Promise.all(expired.map(dispatch => expireDispatch(dispatch.id)));
+  await Promise.all(expired.map((dispatch) => expireDispatch(
+    dispatch.id,
+    "Removed an expired dispatch during cleanup."
+  )));
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -710,19 +618,12 @@ chrome.storage.session.onChanged.addListener((changes) => {
   }
 });
 
-function invalidateClose(close: CloseAttempt): void {
-  closeAttempts.delete(close);
-  close.cancelWait?.("navigation invalidated the request");
-}
-
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status !== undefined || changeInfo.url !== undefined) {
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.status === "loading" || changeInfo.url !== undefined) {
     for (const close of closeAttempts) {
-      if (close.tabId !== tabId) continue;
-      if (changeInfo.status === "loading" || (changeInfo.url !== undefined && chatGPTPath(changeInfo.url) !== close.path) ||
-          tab.pendingUrl !== undefined || (tab.url !== undefined && chatGPTPath(tab.url) !== close.path)) {
-        invalidateClose(close);
-      } else if (changeInfo.status === "complete") close.onLoaded?.();
+      if (close.tabId === tabId && (changeInfo.status === "loading" || chatGPTPath(changeInfo.url) !== close.path)) {
+        closeAttempts.delete(close);
+      }
     }
   }
   if (changeInfo.status === "loading") {
@@ -748,7 +649,6 @@ async function clearRemovedTarget(tabId: number): Promise<void> {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  for (const close of closeAttempts) if (close.tabId === tabId) invalidateClose(close);
   runBackground(queueSourceStatus(tabId, async () => {
     unpersistedSourceOwners.delete(tabId);
     await chrome.storage.session.remove(sourceStatusKey(tabId));
@@ -764,13 +664,8 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
   // sender.url identifies the starting document, not its current SPA route.
   // Latch navigation synchronously, including while waiting for the dispatch queue.
   const path = message.type === "complete-dispatch" && message.closeTab ? message.closePath : undefined;
-  const canonical = typeof path === "string" && CANONICAL_CLOSE_PATH.test(path);
-  const close: CloseAttempt | undefined = typeof path === "string" && (path === "/" || canonical || LOCAL_CLOSE_PATH.test(path)) &&
-    isChatGPTSender(sender) && !closeLocationMismatch(sender.tab, path) ? {
-      tabId: sender.tab.id, path, needsDocumentProof: sender.tab.status !== "complete",
-      // Chrome supplies an opaque document ID, not a conversation UUID.
-      documentId: canonical && sender.frameId === 0 && sender.documentId ? sender.documentId : undefined
-    } : undefined;
+  const close: CloseAttempt | undefined = typeof path === "string" && (path === "/" || CLOSE_CONVERSATION_PATH.test(path)) &&
+    isChatGPTSender(sender) && chatGPTPath(sender.tab.url) === path ? { tabId: sender.tab.id, path } : undefined;
   if (close) closeAttempts.add(close);
   void queueDispatch(
     message.dispatchId,
