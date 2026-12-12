@@ -60,6 +60,8 @@ class FakeKeyboardEvent extends Event {
 }
 
 class FakeButton {
+  closest() { return null; }
+  checkVisibility() { return true; }
   disabled = false;
   clickCount = 0;
   onClick: (() => void) | undefined;
@@ -197,14 +199,14 @@ function installDom() {
     addEventListener: documentEvents.addEventListener.bind(documentEvents),
     removeEventListener: documentEvents.removeEventListener.bind(documentEvents),
     querySelector(selector: string) {
-      if (selector === 'nav[data-app-navigation-rail] button[type="button"][aria-label="Open profile menu"]') {
-        return startup.present ? startup.profile : null;
-      }
       if (unreadable && selector.includes("[contenteditable=")) return richComposer;
       return selector === '[data-app-shell-active-page="true"] main form textarea[name="prompt"]'
         ? textarea : null;
     },
     querySelectorAll(selector: string) {
+      if (selector === 'aside button[type="button"][aria-label="Open profile menu"]') {
+        return startup.present ? [startup.profile] : [];
+      }
       assistantScans += 1;
       return selector === modernAssistantSelector
         ? assistantMessages

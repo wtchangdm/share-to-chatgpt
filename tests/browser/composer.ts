@@ -3,7 +3,7 @@ import type { ContentMessage, DispatchPayload, DispatchResponse } from "../../sr
 import { buildPrompt, DEFAULT_SETTINGS } from "../../src/prompt";
 import {
   countStartedAssistantMessages, findComposer, findObservationRoot,
-  findResponseStopButton, findSendButton, isModelSelectorEnabled, readComposerText
+  findResponseStopButton, findSendButton, isChatGPTStartupReady, isModelSelectorEnabled, readComposerText
 } from "../../src/selectors";
 
 function editableTextbox(): HTMLDivElement {
@@ -246,6 +246,28 @@ export async function checkActivePageSelectors(): Promise<{ checks: number }> {
   const composer = active.querySelector<HTMLElement>("[contenteditable]");
   if (!composer || !activeMain) throw new Error("Invalid active-page fixture");
   try {
+    const sidebar = document.createElement("aside");
+    const profile = '<button type="button" aria-label="Open profile menu"></button>';
+    sidebar.innerHTML = `<div inert hidden><nav data-app-navigation-rail>${profile}</nav></div>${profile}`;
+    fixture.prepend(sidebar);
+    const buttons = sidebar.querySelectorAll("button");
+    const rail = buttons.item(0);
+    const expanded = buttons.item(1);
+    rail.ariaBusy = "true";
+    verify(isChatGPTStartupReady(), "hidden busy rail blocked ready sidebar");
+    rail.ariaBusy = null;
+    expanded.ariaBusy = "true";
+    verify(!isChatGPTStartupReady(), "hidden rail masked busy sidebar");
+    sidebar.firstElementChild!.removeAttribute("hidden");
+    expanded.ariaBusy = null;
+    verify(isChatGPTStartupReady(), "inert rail counted during transition");
+    sidebar.firstElementChild!.removeAttribute("inert");
+    verify(!isChatGPTStartupReady(), "ambiguous profiles accepted");
+    expanded.style.visibility = "hidden";
+    verify(isChatGPTStartupReady(), "collapsed rail not recognized");
+    rail.hidden = true;
+    verify(!isChatGPTStartupReady(), "hidden profiles accepted");
+    sidebar.remove();
     verify(findComposer() === composer, "retained inactive composer selected");
     verify(findObservationRoot() === activeMain, "inactive main observed");
     verify(findSendButton(composer) === active.querySelector('button[type="submit"]'),
@@ -330,7 +352,7 @@ async function withSubmissionFixture<T>(check: (run: RunSubmission, foreground: 
   if (!foreground) throw new Error("The Chromium fixture could not open a foreground tab");
   const fixture = document.createElement("div");
   fixture.setAttribute("data-app-shell-active-page", "true");
-  fixture.innerHTML = '<nav data-app-navigation-rail><button type="button" aria-label="Open profile menu"></button></nav>' +
+  fixture.innerHTML = '<aside><nav data-app-navigation-rail><button type="button" aria-label="Open profile menu"></button></nav></aside>' +
     '<main><form><textarea name="prompt"></textarea>' +
     '<button type="button" aria-label="Select ChatGPT model">Model</button>' +
     '<button type="submit">Send</button></form></main>';

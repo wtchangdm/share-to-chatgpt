@@ -176,7 +176,7 @@ Use `button[type="submit"]` inside the composer's form as a readiness and confir
 
 ### Submission readiness
 
-Before arming and again after the arming reply, require a fully loaded document (`document.readyState === "complete"`) and an enabled `nav[data-app-navigation-rail] button[type="button"][aria-label="Open profile menu"]` with `aria-busy` absent or `false`. This navigation-rail control is outside the active main: bounded polling covers changes there. The current UI enables it while still busy. Use only its control state, not profile data; this is a startup signal, not proof of server-side authentication. Prefill alone does not wait for it.
+Before arming and again after the arming reply, require a fully loaded document (`document.readyState === "complete"`) and exactly one visible `aside button[type="button"][aria-label="Open profile menu"]` outside hidden, aria-hidden, or inert subtrees. It must be enabled with `aria-busy` absent or `false`. The expanded sidebar and collapsed rail can coexist with different loading states; never use an inactive copy. Bounded polling covers changes outside the active main. The current UI enables it while still busy. Use only its control state, not profile data; this is a startup signal, not proof of server-side authentication. Prefill alone does not wait for it.
 
 Also require an enabled `button[type="button"][aria-label="Select ChatGPT model"]` in the composer's form, respecting both `disabled` and `aria-disabled`. The observed startup UI can expose an enabled Send button before the model selector appears or becomes enabled. Send alone is not sufficient readiness evidence. Wait within the existing dispatch deadline; do not add a fixed delay or retry a submission.
 
@@ -254,7 +254,7 @@ Run the cases relevant to a change and report which cases were verified in the c
 - On a non-ChatGPT page, click the toolbar button once.
 - Confirm the original tab remains selected throughout.
 - Confirm one background ChatGPT tab opens with the page URL in the composer and submits one initial message.
-- Confirm the extension dispatches one Enter `keydown` to the focused composer without clicking Send or requiring user input. The ChatGPT tab must remain open when auto-close is disabled. During startup, confirm an enabled Send does not trigger submission before document load, profile readiness, and the enabled scoped model selector.
+- Confirm the extension dispatches one Enter `keydown` to the focused composer without clicking Send or requiring user input. The ChatGPT tab must remain open when auto-close is disabled. With the sidebar expanded and collapsed, confirm an enabled Send does not trigger submission before document load, profile readiness, and the enabled scoped model selector.
 - Right-click a link, choose **Send link to ChatGPT**, and confirm the linked URL—not the current page URL—is submitted.
 - Hover over a link, press the configured shortcut, and confirm the linked URL—not the current page URL—is submitted.
 - Press the shortcut without hovering a link and confirm the current page URL is submitted.

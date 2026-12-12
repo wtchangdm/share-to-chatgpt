@@ -55,7 +55,7 @@ Independent of OpenAI; normal ChatGPT access and usage limits apply.
 
 ChatGPT can show this warning if the account identity changes between submission and processing the message. This can happen as a new tab finishes loading your account, even if you didn’t switch accounts. A visible user message isn’t proof that ChatGPT started a response.
 
-Before sending, the extension waits for the page to finish loading and ChatGPT’s profile menu to become ready. If readiness can’t be verified in time, it leaves the tab open without sending. If ChatGPT still shows the warning, use **Retry** once in that tab instead of sharing the link again. To send manually, turn off **Automatically submit** in Options.
+Before sending, the extension waits for the page to finish loading and exactly one visible ChatGPT sidebar profile menu to be present and ready. If readiness can’t be verified in time, it leaves the tab open without sending. If ChatGPT still shows the warning, use **Retry** once in that tab instead of sharing the link again. To send manually, turn off **Automatically submit** in Options.
 
 ## Troubleshooting with a live debug session
 

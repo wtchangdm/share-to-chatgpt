@@ -56,11 +56,19 @@ export function isModelSelectorEnabled(composer: ComposerElement): boolean {
 
 export function isChatGPTStartupReady(): boolean {
   if (document.readyState !== "complete") return false;
-  // This shell control becomes enabled before profile loading finishes.
-  const profile = document.querySelector(
-    'nav[data-app-navigation-rail] button[type="button"][aria-label="Open profile menu"]'
+  // The sidebar can retain an inactive copy with stale loading state.
+  const profiles = document.querySelectorAll<HTMLButtonElement>(
+    'aside button[type="button"][aria-label="Open profile menu"]'
   );
-  if (!(profile instanceof HTMLButtonElement) || !isSendButtonEnabled(profile)) return false;
+  let profile: HTMLButtonElement | undefined;
+  for (let i = 0; i < profiles.length; i += 1) {
+    const button = profiles[i]!;
+    if (button.closest('[inert], [hidden], [aria-hidden="true"]') ||
+      !button.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+    if (profile) return false;
+    profile = button;
+  }
+  if (!profile || !isSendButtonEnabled(profile)) return false;
   const busy = profile.getAttribute("aria-busy");
   return busy === null || busy === "false";
 }
