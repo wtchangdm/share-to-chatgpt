@@ -219,8 +219,11 @@ function installDom() {
   const clearTimer = (timer: NodeJS.Timeout) => { timers.delete(timer); clear(timer); };
   setGlobal("clearTimeout", clearTimer);
   setGlobal("clearInterval", clearTimer);
+  const windowEvents = new EventTarget();
   setGlobal("window", {
     navigation,
+    addEventListener: windowEvents.addEventListener.bind(windowEvents),
+    removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
     setInterval: (fn: () => void, ms: number) => track(setInterval(fn, ms)),
     setTimeout: (fn: () => void, ms: number) => track(setTimeout(fn, ms))
   });
@@ -248,6 +251,12 @@ function installDom() {
       documentEvents.dispatchEvent(new Event("visibilitychange"));
     },
     visitAndLeave() { this.setVisible(true); this.setVisible(false); },
+    interact(type: string, trusted = true) {
+      const event = new Event(type);
+      if (type === "keydown") Object.assign(event, { key: "Enter" });
+      if (type === "beforeinput" || type === "input") Object.defineProperty(event, "target", { value: textarea });
+      windowEvents.dispatchEvent(Object.defineProperty(event, "isTrusted", { value: trusted }));
+    },
     useUnreadableComposer(value = true) { unreadable = value; },
     mutate() { for (const callback of [...observers]) callback(); },
     finishResponse(text: string) {
@@ -259,12 +268,15 @@ function installDom() {
     assertListenersReleased() {
       assert.equal(getEventListeners(documentEvents, "visibilitychange").length, 0);
       assert.equal(getEventListeners(navigation, "currententrychange").length, 0);
+      for (const type of ["pointerdown", "click", "keydown", "beforeinput", "input"]) {
+        assert.equal(getEventListeners(windowEvents, type).length, 0, type);
+      }
       assert.equal(observers.size, 0, "pending DOM observers were not released");
       assert.equal(timers.size, 0, "pending DOM or confirmation timers were not released");
     },
-    setPathname(updatedPathname: string) {
+    setPathname(updatedPathname: string, navigationType = "replace") {
       pathname = updatedPathname;
-      navigation.dispatchEvent(new Event("currententrychange"));
+      navigation.dispatchEvent(Object.assign(new Event("currententrychange"), { navigationType }));
     },
     restore() {
       for (const [name, descriptor] of originals) {
@@ -660,24 +672,29 @@ for (const transient of ["partial", "unreadable"]) {
   });
 }
 
-test("post-insertion verification observes a partial render without writing again", async () => {
-  const { dom, assertDispatch } = await scenario({
-    settings: { autoClose: false },
-    setup(dom) {
-      dom.textarea.value = "";
-      const dispatch = dom.textarea.dispatchEvent.bind(dom.textarea);
-      dom.textarea.dispatchEvent = (event) => {
-        if (event.type === "input") {
-          dom.textarea.value = prompt.slice(0, 4);
-          setTimeout(() => { dom.textarea.value = prompt; dom.mutate(); }, 0);
-        }
-        return dispatch(event);
-      };
-    }
+for (const delay of [9_999, 10_000]) {
+  test(`post-insertion verification observes a partial render for ${delay} ms without rewriting`, async (t) => {
+    let clock = Date.now();
+    t.mock.method(Date, "now", () => clock);
+    const { dom, assertDispatch } = await scenario({
+      settings: { autoClose: false },
+      setup(dom) {
+        dom.textarea.value = "";
+        const dispatch = dom.textarea.dispatchEvent.bind(dom.textarea);
+        dom.textarea.dispatchEvent = (event) => {
+          if (event.type === "input") {
+            dom.textarea.value = prompt.slice(0, 4);
+            queueMicrotask(() => { clock += delay; dom.textarea.value = prompt; dom.mutate(); });
+          }
+          return dispatch(event);
+        };
+      }
+    });
+    if (delay < 10_000) assertDispatch(["claim-dispatch", "check-insertion", "arm-dispatch", "complete-dispatch"], 1);
+    else assertDispatch(["claim-dispatch", "check-insertion", "fail-dispatch"], 0);
+    assert.equal(dom.textarea.inputEvents.length, 1);
   });
-  assertDispatch(["claim-dispatch", "check-insertion", "arm-dispatch", "complete-dispatch"], 1);
-  assert.equal(dom.textarea.inputEvents.length, 1);
-});
+}
 
 test("a marked existing conversation cannot receive fallback insertion", async () => {
   const { dom, assertDispatch } = await scenario({
@@ -767,17 +784,58 @@ test("confirmation uses the arm lease when the original claim expires", async (t
   assertDispatch(confirmed, 1, [true]); // No 500ms delivery margin.
 });
 
-test("confirmation never waits longer than two seconds even on an extended lease", async () => {
-  const { assertDispatch, failureTitle } = await scenario({
-    onSubmit(dom) {
-      dom.textarea.value = prompt;
-      setTimeout(() => { dom.textarea.value = ""; }, 2_050);
-    },
-    settings: { expiresAt: Date.now() + 3_000 }
+for (const delay of [9_999, 10_000]) {
+  test(`submission confirmation after ${delay} ms never retries Enter`, async (t) => {
+    let clock = Date.now();
+    t.mock.method(Date, "now", () => clock);
+    const { assertDispatch, failureTitle } = await scenario({
+      onSubmit(dom) {
+        dom.textarea.value = prompt;
+        queueMicrotask(() => {
+          clock += delay;
+          dom.textarea.value = "";
+          dom.setPathname(canonical);
+          dom.form.stopButtonAvailable = true;
+          dom.mutate();
+        });
+      }
+    });
+    if (delay < 10_000) assertDispatch(confirmed, 1, [true]);
+    else {
+      assertDispatch(armFailed, 1);
+      assert.match(failureTitle ?? "", /^Share to ChatGPT: (?!.*click).*submission could not be confirmed$/i);
+    }
   });
-  assertDispatch(armFailed, 1);
-  assert.match(failureTitle ?? "", /^Share to ChatGPT: (?!.*click).*submission could not be confirmed$/i);
-});
+}
+
+for (const autoClose of [false, true]) {
+  for (const action of ["beforeinput", "input", "select chat", "history"]) {
+    test(`user takeover cannot confirm ignored Enter: ${action}, autoClose=${autoClose}`, async (t) => {
+      let clock = Date.now();
+      t.mock.method(Date, "now", () => clock);
+      const { assertDispatch, failureTitle } = await scenario({
+        settings: { autoClose },
+        setup(dom) {
+          dom.form.onSubmit = () => queueMicrotask(() => {
+            clock += 5_000;
+            if (action !== "history") dom.interact("pointerdown");
+            if (action === "select chat" || action === "history") {
+              dom.setPathname(canonical, action === "history" ? "traverse" : "push");
+              dom.textarea.value = "";
+            } else {
+              if (action === "beforeinput") dom.interact("beforeinput");
+              dom.textarea.value = `${prompt} edited`;
+              if (action === "input") dom.interact("input");
+            }
+            dom.mutate();
+          });
+        }
+      });
+      assertDispatch(armFailed, 1, []);
+      assert.match(failureTitle ?? "", /submission could not be confirmed/);
+    });
+  }
+}
 
 test("an unrelated route cannot supply submission confirmation", async () => {
   const { assertDispatch } = await scenario({ settings: { autoClose: false }, onSubmit(dom) { dom.setPathname("/settings"); } });
@@ -802,6 +860,38 @@ for (const change of ["other canonical", "back to home", "unrelated then canonic
   });
 }
 
+test("page interaction disallows closing without losing same-route submission confirmation", async () => {
+  const { assertDispatch } = await scenario({
+    onSubmit(dom) {
+      dom.setPathname(local);
+      dom.textarea.value = prompt;
+      setTimeout(() => {
+        dom.interact("pointerdown");
+        dom.interact("input", false);
+        dom.textarea.value = "";
+        dom.mutate();
+      }, 0);
+    }
+  });
+  assertDispatch(confirmed, 1, [false]);
+});
+
+for (const action of ["pointerdown", "click", "keydown", "traverse"]) {
+  test(`a user-selected first canonical conversation cannot authorize closing: ${action}`, async () => {
+    const { assertDispatch } = await scenario({
+      onSubmit(dom) { if (action !== "click") dom.setPathname(local); },
+      onMessage(type, dom) {
+        if (type !== "confirm-dispatch") return;
+        dom.setVisible(true);
+        if (action !== "traverse") dom.interact(action);
+        dom.setPathname(canonical, action === "traverse" ? "traverse" : "push");
+        dom.finishResponse("Earlier response");
+      }
+    });
+    assertDispatch(confirmed, 1, [false]);
+  });
+}
+
 test("a visit between response polls does not disqualify a later canonical Stop", async () => {
   const { assertDispatch } = await scenario({
     settings: { expiresAt: Date.now() + 800 },
@@ -809,6 +899,7 @@ test("a visit between response polls does not disqualify a later canonical Stop"
     onMessage(type, dom) {
       if (type === "confirm-dispatch") setTimeout(() => {
         dom.setVisible(true);
+        dom.interact("click", false);
         dom.setPathname(canonical);
         dom.setVisible(false);
         dom.form.stopButtonAvailable = true;

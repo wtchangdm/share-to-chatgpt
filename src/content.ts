@@ -20,8 +20,8 @@ const PERSISTED_CONVERSATION_PATH =
   /^\/c\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i;
 const LOCAL_CONVERSATION_PATH =
   /^\/c\/local-chatgpt%3A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i;
-const PROMPT_UPDATE_TIMEOUT_MS = 3_000;
-const SUBMISSION_CONFIRM_TIMEOUT_MS = 2_000;
+const PROMPT_UPDATE_TIMEOUT_MS = 10_000;
+const SUBMISSION_CONFIRM_TIMEOUT_MS = 10_000;
 
 export function isPersistedConversationPath(pathname: string): boolean {
   return PERSISTED_CONVERSATION_PATH.test(pathname);
@@ -192,6 +192,8 @@ export function insertPrompt(composer: ComposerElement, prompt: string, original
 class DispatchTarget {
   private owned = true;
   private attempted = false;
+  private closeWatch?: AbortController;
+  private editWatch?: AbortController;
   private path = "/";
   private readonly navigation = (window as Window & { navigation?: EventTarget }).navigation;
 
@@ -202,12 +204,13 @@ class DispatchTarget {
 
   private acceptsPath(next: string): boolean {
     if (next === this.path) return true;
-    if (!this.attempted) return false;
+    if (!this.attempted || this.closeWatch?.signal.aborted) return false;
     if (this.path === "/") return LOCAL_CONVERSATION_PATH.test(next) || isPersistedConversationPath(next);
     return LOCAL_CONVERSATION_PATH.test(this.path) && isPersistedConversationPath(next);
   }
 
-  readonly check = (): boolean => {
+  readonly check = (event?: Event): boolean => {
+    if (event && "navigationType" in event && event.navigationType === "traverse") this.closeWatch?.abort();
     if (this.owned) {
       const next = location.pathname;
       this.owned = !!this.navigation && this.acceptsPath(next);
@@ -217,13 +220,51 @@ class DispatchTarget {
   };
 
   require(deadline: number): void {
-    if (!this.check()) throw new Error("The expected conversation route changed or could not be verified.");
+    if (!this.check()) {
+      throw new Error(this.attempted ? UNCONFIRMED_SUBMISSION : "The expected conversation route changed or could not be verified.");
+    }
     if (!(Date.now() < deadline)) throw new Error(this.attempted ? UNCONFIRMED_SUBMISSION : BEFORE_SEND_TIMEOUT);
   }
 
   beginSubmission(): void { this.attempted = true; }
 
+  watchForTakeover(): { confirmation: AbortSignal; closing: AbortSignal } {
+    // A sidebar selection and automatic promotion can produce the same first
+    // /c/<UUID>. Revoke closing and path changes, not same-path confirmation.
+    const watch = new AbortController();
+    this.closeWatch = watch;
+    const options = { capture: true, signal: watch.signal };
+    const takeOver = (event: MouseEvent | KeyboardEvent): void => {
+      if (!event.isTrusted) return;
+      if ("key" in event && event.key !== "Enter" && event.key !== " ") return;
+      watch.abort();
+    };
+    window.addEventListener("pointerdown", takeOver, options);
+    window.addEventListener("click", takeOver, options);
+    window.addEventListener("keydown", takeOver, options);
+
+    // Keep listening after a click. A user edit can both change the prompt
+    // and disable Send, so neither signal can still confirm our Enter.
+    const edits = new AbortController();
+    this.editWatch = edits;
+    const onEdit = (event: Event): void => {
+      if (!event.isTrusted || event.target !== findComposer()) return;
+      edits.abort();
+      watch.abort();
+    };
+    const editOptions = { capture: true, signal: edits.signal };
+    window.addEventListener("beforeinput", onEdit, editOptions);
+    window.addEventListener("input", onEdit, editOptions);
+    return { confirmation: edits.signal, closing: watch.signal };
+  }
+
+  canClose(): boolean {
+    return this.closeWatch?.signal.aborted === false && this.check();
+  }
+
   dispose(): void {
+    this.editWatch?.abort();
+    this.closeWatch?.abort();
     this.navigation?.removeEventListener("currententrychange", this.check);
   }
 }
@@ -323,9 +364,8 @@ async function submitAndObserve(dispatch: DispatchPayload, target: DispatchTarge
       throw new Error(READINESS_LOST);
     }
   }
-  const closeCheck = dispatch.autoClose
-    ? createAutoCloseCheck(countStartedAssistantMessages())
-    : null;
+  const closeCheck = dispatch.autoClose ? createAutoCloseCheck(countStartedAssistantMessages()) : null;
+  const watch = target.watchForTakeover();
   // Use the editor's submit path; a programmatic Send click can leave a home draft.
   target.require(deadline);
   const confirmBy = Math.min(deadline, Date.now() + SUBMISSION_CONFIRM_TIMEOUT_MS);
@@ -349,23 +389,17 @@ async function submitAndObserve(dispatch: DispatchPayload, target: DispatchTarge
 
     // Start in the DOM-confirming read itself. Even the next microtask can
     // finish streaming before the worker has persisted confirmation.
-    const controller = new AbortController();
-    const evidence = waitFor(() => target.check() ? closeCheck() : false, deadline, controller.signal)
+    const evidence = waitFor(() => target.check() ? closeCheck() : false, deadline, watch.closing)
       .catch(() => false); // Unreadable response evidence is not a failed submission.
-    return { controller, evidence };
-  }, confirmBy);
+    return { evidence };
+  }, confirmBy, watch.confirmation);
   if (!submitted) {
     throw new Error(UNCONFIRMED_SUBMISSION);
   }
   if (submitted === true) return null;
-  const { controller, evidence } = submitted;
-  try {
-    await requireAcknowledgementBy({ type: "confirm-dispatch", dispatchId: dispatch.id }, deadline);
-    const pathname = await evidence;
-    return typeof pathname === "string" ? { pathname, deadline } : null;
-  } finally {
-    controller.abort();
-  }
+  await requireAcknowledgementBy({ type: "confirm-dispatch", dispatchId: dispatch.id }, deadline);
+  const pathname = await submitted.evidence;
+  return typeof pathname === "string" ? { pathname, deadline } : null;
 }
 
 async function reportFailure(dispatchId: string, error: string): Promise<void> {
@@ -389,7 +423,7 @@ export async function runDispatch(dispatchId: string): Promise<void> {
     await preparePrompt(dispatch, target);
     target.require(dispatch.expiresAt);
     const evidence = dispatch.autoSubmit ? await submitAndObserve(dispatch, target) : null;
-    const closeTab = evidence !== null && target.check() && location.pathname === evidence.pathname &&
+    const closeTab = evidence !== null && target.canClose() && location.pathname === evidence.pathname &&
       Date.now() < evidence.deadline;
     if (dispatch.autoSubmit && dispatch.autoClose && !closeTab) {
       console.error("[Share to ChatGPT] Submission succeeded, but safe closing could not be verified; leaving the tab open.");
@@ -401,8 +435,9 @@ export async function runDispatch(dispatchId: string): Promise<void> {
     if (!completed.ok) throw new Error(completed.error);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    if (dispatch) await reportFailure(dispatchId, detail);
-    else console.error(`[Share to ChatGPT] ${detail}`);
+    // Dispose the response watch without waiting for the failure reply.
+    if (dispatch) return reportFailure(dispatchId, detail);
+    console.error(`[Share to ChatGPT] ${detail}`);
   } finally {
     target.dispose();
   }
