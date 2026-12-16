@@ -1,3 +1,4 @@
+import { isLocalConversationPath, isPersistedConversationPath } from "./conversation-path";
 import {
   countStartedAssistantMessages,
   findComposer,
@@ -16,16 +17,8 @@ import { isSubmissionConfirmed } from "./submission";
 import type { ContentMessage, DispatchPayload, DispatchResponse } from "./types";
 
 const MARKER_PREFIX = "#share-to-chatgpt-dispatch=";
-const PERSISTED_CONVERSATION_PATH =
-  /^\/c\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i;
-const LOCAL_CONVERSATION_PATH =
-  /^\/c\/local-chatgpt%3A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i;
 const PROMPT_UPDATE_TIMEOUT_MS = 10_000;
 const SUBMISSION_CONFIRM_TIMEOUT_MS = 10_000;
-
-export function isPersistedConversationPath(pathname: string): boolean {
-  return PERSISTED_CONVERSATION_PATH.test(pathname);
-}
 
 export function takeDispatchId(): string | null {
   if (!location.hash.startsWith(MARKER_PREFIX)) return null;
@@ -205,8 +198,8 @@ class DispatchTarget {
   private acceptsPath(next: string): boolean {
     if (next === this.path) return true;
     if (!this.attempted || this.closeWatch?.signal.aborted) return false;
-    if (this.path === "/") return LOCAL_CONVERSATION_PATH.test(next) || isPersistedConversationPath(next);
-    return LOCAL_CONVERSATION_PATH.test(this.path) && isPersistedConversationPath(next);
+    if (this.path === "/") return isLocalConversationPath(next) || isPersistedConversationPath(next);
+    return isLocalConversationPath(this.path) && isPersistedConversationPath(next);
   }
 
   readonly check = (event?: Event): boolean => {

@@ -510,7 +510,7 @@ test("options storage failures are shown without exposing error details", async 
   assert.equal(loadStatus.includes(pageUrl), false);
   assert.equal(fields.autoClose.disabled, true);
 
-  assert.equal(await saveOptions(fields, storage, () => 0, reportError), false);
+  assert.equal(await saveOptions(fields, storage, reportError), false);
   const saveStatus: string = fields.status.textContent;
   assert.equal(saveStatus, "Could not save settings.");
   assert.equal(saveStatus.includes(pageUrl), false);

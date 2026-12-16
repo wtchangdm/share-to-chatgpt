@@ -7,10 +7,10 @@ import {
   createAssistantResponseTracker,
   createAutoCloseCheck,
   insertPrompt,
-  isPersistedConversationPath,
   runDispatch,
   takeDispatchId
 } from "../src/content";
+import { isPersistedConversationPath } from "../src/conversation-path";
 import { getFailureActionTitle } from "../src/diagnostics";
 import { countStartedAssistantMessages } from "../src/selectors";
 import type { CompleteDispatchMessage, ContentMessage, DispatchPayload, DispatchResponse } from "../src/types";

@@ -53,7 +53,7 @@ URL cleanup, prompt construction, dispatch hot paths, DOM observation/polling, a
 | `benchmark:query-stripping` | No query, clean parameters, tracking parameters, encoded retained data |
 | `benchmark:prompt` | URL-only, single-line, multiline Prompt |
 | `benchmark:composer-reading` | Multiline textarea/contenteditable reads; requires `agent-browser` and Chromium |
-| `benchmark:auto-close-observation` | Assistant/composer selectors and scoped Send/Stop observation |
+| `benchmark:auto-close-observation` | Auto-close checks with canonical Stop, canonical markdown, and temporary-path completion |
 | `benchmark:dispatch-policy` | Claim/arm transitions with a bound target tab |
 | `benchmark:shortcut` | Shortcut invocation to bound navigation; mocked Chrome calls and full session reads |
 | `benchmark:submission` | Submit-only and confirmed auto-close request in a hidden Chromium fixture with mocked worker replies; requires `agent-browser` and Chromium |

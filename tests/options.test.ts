@@ -58,7 +58,7 @@ test("prompt defaults load without overwriting saved text or an intentionally em
 
   for (const savedText of ["", "Custom instructions.\n\nKeep these paragraphs.", " \n "]) {
     fields.optionalText.value = savedText;
-    assert.equal(await saveOptions(fields, storage, () => 0), true);
+    assert.equal(await saveOptions(fields, storage), true);
     const reopened = optionsFields();
     assert.equal(await loadOptions(reopened, storage), true);
     assert.equal(reopened.optionalText.value, savedText);
@@ -80,11 +80,7 @@ test("reset persists every default, preserves unrelated storage, and survives re
   await loadOptions(fields, storage);
   fields.optionalText.value = "Unsaved draft";
   for (let reset = 0; reset < 2; reset++) {
-    let clearStatus: (() => void) | undefined;
-    assert.equal(await resetOptions(fields, storage, (callback, delay) => {
-      assert.equal(delay, 2_000);
-      clearStatus = callback;
-    }), true);
+    assert.equal(await resetOptions(fields, storage), true);
     assert.deepEqual(stored, { unrelated: "keep", settings: DEFAULT_SETTINGS });
     assert.equal(fields.optionalText.value, defaultPrompt);
     assert.equal(fields.placement.value, "append");
@@ -92,9 +88,6 @@ test("reset persists every default, preserves unrelated storage, and survives re
     assert.equal(fields.autoSubmit.checked, true);
     assert.equal(fields.autoClose.checked, true);
     assert.equal(fields.autoClose.disabled, false);
-    assert.equal(fields.status.textContent, "Defaults restored.");
-    clearStatus?.();
-    assert.equal(fields.status.textContent, "");
     const reopened = optionsFields();
     assert.equal(await loadOptions(reopened, storage), true);
     assert.deepEqual(reopened, fields);
@@ -118,17 +111,47 @@ test("failed reset retains fields and saved settings, and can recover", async ()
       saved = items;
     }
   };
-  assert.equal(await resetOptions(fields, storage, () => {
-    assert.fail("Failed reset must not schedule success cleanup");
-  }, (_message, error) => errors.push(error)), false);
+  assert.equal(await resetOptions(fields, storage, (_message, error) => errors.push(error)), false);
   assert.equal(saved, undefined);
   assert.deepEqual(errors, [failure]);
   assert.deepEqual(fields, { ...before, status: { textContent: "Could not reset settings." } });
   fail = false;
-  assert.equal(await resetOptions(fields, storage, () => 0), true);
+  assert.equal(await resetOptions(fields, storage), true);
   assert.deepEqual(saved, { settings: DEFAULT_SETTINGS });
   assert.equal(fields.optionalText.value, defaultPrompt);
   assert.equal(fields.autoClose.disabled, false);
+});
+
+test("only the latest settings action can clear its success message", async () => {
+  const fields = optionsFields();
+  const clears: (() => void)[] = [];
+  let fail = false;
+  const actions = createOptionsActions(fields, {
+    async get() { return {}; },
+    async set() { if (fail) throw new Error("Storage unavailable"); }
+  }, (clear, delay) => {
+    assert.equal(delay, 2_000);
+    clears.push(clear);
+  }, () => {}, () => {});
+
+  await actions.load();
+  await actions.save();
+  assert.equal(fields.status.textContent, "Saved locally.");
+  await actions.reset();
+  clears.shift()!();
+  assert.equal(fields.status.textContent, "Defaults restored.");
+  await actions.reset();
+  clears.shift()!();
+  assert.equal(fields.status.textContent, "Defaults restored.");
+  clears.shift()!();
+  assert.equal(fields.status.textContent, "");
+
+  await actions.save();
+  fail = true;
+  await actions.reset();
+  clears.shift()!();
+  assert.equal(fields.status.textContent, "Could not reset settings.");
+  assert.equal(clears.length, 0);
 });
 
 test("options markup blocks edits and writes before the first storage read", () => {
@@ -227,7 +250,7 @@ test("placement defaults after the link without writes and preserves saved choic
 
   for (const placement of ["prepend", "append"] as const) {
     fields.placement.value = placement;
-    assert.equal(await saveOptions(fields, storage, () => 0), true);
+    assert.equal(await saveOptions(fields, storage), true);
     for (let reload = 0; reload < 2; reload++) {
       const reopened = optionsFields();
       assert.equal(await loadOptions(reopened, storage), true);
@@ -255,7 +278,7 @@ test("automatic closing defaults load without writes and preserve saved choices 
 
   for (const autoClose of [false, true]) {
     fields.autoClose.checked = autoClose;
-    assert.equal(await saveOptions(fields, storage, () => 0), true);
+    assert.equal(await saveOptions(fields, storage), true);
     for (let reload = 0; reload < 2; reload++) {
       const reopened = optionsFields();
       assert.equal(await loadOptions(reopened, storage), true);
@@ -315,11 +338,7 @@ test("options load, dependency state, and save stay synchronized", async () => {
   assert.equal(fields.autoClose.disabled, true);
 
   fields.autoSubmit.checked = true;
-  let clearStatus: (() => void) | undefined;
-  assert.equal(await saveOptions(fields, storage, (callback, delay) => {
-    assert.equal(delay, 2_000);
-    clearStatus = callback;
-  }), true);
+  assert.equal(await saveOptions(fields, storage), true);
   assert.deepEqual(saved, {
     settings: {
       optionalText: "Review this",
@@ -329,7 +348,4 @@ test("options load, dependency state, and save stay synchronized", async () => {
       autoClose: true
     }
   });
-  assert.equal(fields.status.textContent, "Saved locally.");
-  clearStatus?.();
-  assert.equal(fields.status.textContent, "");
 });

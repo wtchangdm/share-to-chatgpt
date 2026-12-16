@@ -42,7 +42,7 @@ Prompt construction trims surrounding whitespace, normalizes CRLF/CR to LF, and 
 
 Loading never writes settings. Disable editing and Save until preferences load or the user explicitly restores defaults. A read failure offers Retry without writing. Do not overlap loading, saving, and resetting. Missing/invalid placement defaults to `"append"`; valid saved choices are preserved. Keep the `optionalText` storage key: missing/non-string values use the default prompt, while all saved strings—including empty or whitespace-only values—are preserved.
 
-The Options **Reset to defaults** button immediately writes all current default settings under the existing `settings` key and updates every form field, including automatic-close availability. No separate Save is required. It replaces saved preferences and unsaved edits but leaves unrelated local storage and session dispatch state untouched. Repeated resets are safe. A failed write leaves the fields and saved preferences unchanged, reports a local error, and shows `Could not reset settings.`; success shows `Defaults restored.` for approximately two seconds.
+The Options **Reset to defaults** button immediately writes all current default settings under the existing `settings` key and updates every form field, including automatic-close availability. No separate Save is required. It replaces saved preferences and unsaved edits but leaves unrelated local storage and session dispatch state untouched. Repeated resets are safe. A failed write leaves the fields and saved preferences unchanged, reports a local error, and shows `Could not reset settings.`; success shows `Defaults restored.` for approximately two seconds. Save and Reset success timers never clear feedback from a later action.
 
 `autoClose` defaults to on only when absent or undefined. Preserve saved booleans; other invalid values disable closing. Disabling automatic submission makes closing ineffective without changing its saved preference.
 
@@ -98,6 +98,7 @@ Removing parameters can invalidate signatures or one-time tokens covering the qu
 src/
   background.ts       Service worker, commands, context menu, dispatch state, status, tab lifecycle
   content.ts          ChatGPT readiness, prompt verification/injection, submission
+  conversation-path.ts  Shared canonical and temporary conversation path checks
   diagnostics.ts      Data-safe failure titles for the extension action
   dispatch-policy.ts  Pure one-way dispatch transition policy
   hovered-link.ts     Invocation-time hovered-link lookup for the active page

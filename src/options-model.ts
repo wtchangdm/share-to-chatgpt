@@ -34,7 +34,21 @@ export function createOptionsActions(
   reportError: ErrorReporter = defaultErrorReporter
 ) {
   let access: OptionsAccess = "unavailable";
+  let actionId = 0;
+
+  function showSuccess(message: string): void {
+    const owner = actionId;
+    fields.status.textContent = message;
+    scheduleClear(() => {
+      if (owner === actionId) fields.status.textContent = "";
+    }, 2_000);
+  }
+
   function setAccess(next: OptionsAccess): void {
+    if (next === "busy") {
+      actionId++;
+      fields.status.textContent = "";
+    }
     access = next;
     showAccess(next);
   }
@@ -51,13 +65,14 @@ export function createOptionsActions(
       if (access === "busy") return;
       const previous = access;
       setAccess("busy");
-      const restored = await resetOptions(fields, storage, scheduleClear, reportError);
+      const restored = await resetOptions(fields, storage, reportError);
+      if (restored) showSuccess("Defaults restored.");
       setAccess(restored ? "ready" : previous);
     },
     async save(): Promise<void> {
       if (access !== "ready") return;
       setAccess("busy");
-      await saveOptions(fields, storage, scheduleClear, reportError);
+      if (await saveOptions(fields, storage, reportError)) showSuccess("Saved locally.");
       setAccess("ready");
     }
   };
@@ -79,16 +94,11 @@ function applySettings(fields: OptionsFields, settings: Settings): void {
 export async function resetOptions(
   fields: OptionsFields,
   storage: SettingsStorage,
-  scheduleClear: ScheduleClear,
   reportError: ErrorReporter = defaultErrorReporter
 ): Promise<boolean> {
   try {
     await storage.set({ [SETTINGS_KEY]: { ...DEFAULT_SETTINGS } });
     applySettings(fields, DEFAULT_SETTINGS);
-    fields.status.textContent = "Defaults restored.";
-    scheduleClear(() => {
-      fields.status.textContent = "";
-    }, 2_000);
     return true;
   } catch (error) {
     fields.status.textContent = "Could not reset settings.";
@@ -119,7 +129,6 @@ export async function loadOptions(
 export async function saveOptions(
   fields: OptionsFields,
   storage: SettingsStorage,
-  scheduleClear: ScheduleClear,
   reportError: ErrorReporter = defaultErrorReporter
 ): Promise<boolean> {
   const placement: OptionalTextPlacement = fields.placement.value === "append"
@@ -137,10 +146,6 @@ export async function saveOptions(
       } satisfies Settings
     });
 
-    fields.status.textContent = "Saved locally.";
-    scheduleClear(() => {
-      fields.status.textContent = "";
-    }, 2_000);
     return true;
   } catch (error) {
     fields.status.textContent = "Could not save settings.";

@@ -1,3 +1,4 @@
+import { isLocalConversationPath, isPersistedConversationPath } from "./conversation-path";
 import {
   armDispatch,
   canCompleteDispatch,
@@ -58,9 +59,6 @@ interface CloseAttempt {
 }
 // Membership means no navigation has invalidated this request since its receipt.
 const closeAttempts = new Set<CloseAttempt>();
-const UUID_PATTERN = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
-const CANONICAL_CLOSE_PATH = new RegExp(`^/c/${UUID_PATTERN}/?$`, "i");
-const LOCAL_CLOSE_PATH = new RegExp(`^/c/local-chatgpt%3A${UUID_PATTERN}/?$`, "i");
 
 type SourceStatusOwner = Pick<DispatchPayload, "id" | "sourceTabId">;
 
@@ -764,8 +762,8 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
   // sender.url identifies the starting document, not its current SPA route.
   // Latch navigation synchronously, including while waiting for the dispatch queue.
   const path = message.type === "complete-dispatch" && message.closeTab ? message.closePath : undefined;
-  const canonical = typeof path === "string" && CANONICAL_CLOSE_PATH.test(path);
-  const close: CloseAttempt | undefined = typeof path === "string" && (path === "/" || canonical || LOCAL_CLOSE_PATH.test(path)) &&
+  const canonical = typeof path === "string" && isPersistedConversationPath(path);
+  const close: CloseAttempt | undefined = typeof path === "string" && (path === "/" || canonical || isLocalConversationPath(path)) &&
     isChatGPTSender(sender) && !closeLocationMismatch(sender.tab, path) ? {
       tabId: sender.tab.id, path, needsDocumentProof: sender.tab.status !== "complete",
       // Chrome supplies an opaque document ID, not a conversation UUID.
