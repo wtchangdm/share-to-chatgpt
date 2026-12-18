@@ -22,7 +22,8 @@ Omit inapplicable categories, generic caveats, repeated conclusions, process pre
   autoClose: true
 };
 
-const CHATGPT_BASE_URL = "https://chatgpt.com/";
+// A bare home URL can redirect to Dot before the new-chat composer loads.
+const CHATGPT_BASE_URL = "https://chatgpt.com/?new-chat=true";
 
 const TRACKING_QUERY_PARAMETERS = [
   "utm_id",

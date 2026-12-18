@@ -389,8 +389,8 @@ test("the background dispatch lifecycle binds, advances, and consumes state", as
     assert.equal(updatedTabs[0]?.tabId, 20);
     assert.equal(
       updatedTabs[0]?.properties.url,
-      `https://chatgpt.com/#share-to-chatgpt-dispatch=${updatedTabs[0]?.dispatchAtNavigation?.id}`,
-      "navigating with a prompt query can leave the submitted prompt in ChatGPT's home draft"
+      `https://chatgpt.com/?new-chat=true#share-to-chatgpt-dispatch=${updatedTabs[0]?.dispatchAtNavigation?.id}`,
+      "open a new chat without passing the prompt or shared URL in the query"
     );
     assert.equal(updatedTabs[0]?.dispatchAtNavigation?.targetTabId, 20);
     assert.equal(updatedTabs[0]?.dispatchAtNavigation?.status, "pending");

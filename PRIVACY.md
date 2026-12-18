@@ -1,6 +1,6 @@
 # Share to ChatGPT privacy policy
 
-Last updated: December 1, 2026
+Last updated: December 18, 2026
 
 Share to ChatGPT is an independent Chrome extension, not an OpenAI product. It sends a page or link URL with your chosen prompt to ChatGPT only when invoked.
 
@@ -16,7 +16,7 @@ The extension uses your signed-in ChatGPT session without reading authentication
 
 ## Transmission
 
-Sharing navigates a background tab to `https://chatgpt.com/` over HTTPS, with only a temporary dispatch ID in the fragment. The shared URL and prompt are not part of the navigation URL. ChatGPT can access the prompt in its composer **even when automatic submission is disabled**. Enabled submission sends the verified prompt through ChatGPT's normal interface.
+Sharing navigates a background tab to `https://chatgpt.com/?new-chat=true` over HTTPS, with a fixed query and only a temporary dispatch ID in the fragment. The shared URL and prompt are not part of the navigation URL. ChatGPT can access the prompt in its composer **even when automatic submission is disabled**. Enabled submission sends the verified prompt through ChatGPT's normal interface.
 
 OpenAI processes this information under its [privacy policy](https://openai.com/policies/privacy-policy/) and your account settings. ChatGPT may access the linked page; the extension sends only its URL, not a page copy.
 

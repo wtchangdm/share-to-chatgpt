@@ -125,9 +125,9 @@ No all-sites permission, paid OpenAI API, ChatGPT `/backend-api/` access, or thi
 1. The service worker reads the target URL and local settings, then applies enabled tracking-parameter cleanup before constructing the prompt.
 2. It generates a random UUID and stores a `pending` dispatch in `chrome.storage.session` before navigation. The payload retains only the generated prompt, tab IDs, timestamps, transition status, and applicable automation flags; it does not duplicate the target URL or retain the source title.
 3. It creates an inactive `about:blank` tab, writes the target tab index before the bound payload, then navigates to ChatGPT. Messages require both bindings. Switching to or away from the target does not affect insertion, submission, or closing.
-4. Navigate to `https://chatgpt.com/#share-to-chatgpt-dispatch=<UUID>`.
+4. Navigate to `https://chatgpt.com/?new-chat=true#share-to-chatgpt-dispatch=<UUID>`. The fixed query avoids the observed redirect from the bare home page to `/dots/…`. It contains no dispatch or prompt data.
 5. The content script does nothing in ChatGPT tabs without this marker.
-6. For a marked tab, it removes the hash with `history.replaceState` and claims the matching session payload through extension messaging.
+6. For a marked tab, it removes only the hash with `history.replaceState`, preserving `?new-chat=true` during startup, and claims the matching session payload through extension messaging.
 7. The service worker verifies the sender's bound tab ID and changes the dispatch state to `claimed`.
 8. The content script verifies the expected prompt or injects it and verifies the resulting composer state.
 9. If `autoSubmit` is disabled, the dispatch completes in the `claimed` state and the tab remains open.
@@ -262,6 +262,7 @@ Run the cases relevant to a change and report which cases were verified in the c
 - Log in to `https://chatgpt.com` normally.
 - On a non-ChatGPT page, click the toolbar button once.
 - Confirm the original tab remains selected throughout.
+- On an account whose bare home page redirects to Dot, confirm the share tab stays on `/?new-chat=true` after marker removal and loads a new chat. If redirected away from `/` before Send, it must not submit.
 - Confirm one background ChatGPT tab opens with the page URL in the composer and submits one initial message.
 - Confirm the extension dispatches one Enter `keydown` to the focused composer without clicking Send or requiring user input. The ChatGPT tab must remain open when auto-close is disabled. With the sidebar expanded and collapsed, confirm an enabled Send does not trigger submission before document load, profile readiness, and the enabled scoped model selector.
 - Right-click a link, choose **Send link to ChatGPT**, and confirm the linked URL—not the current page URL—is submitted.
@@ -284,7 +285,7 @@ Run the cases relevant to a change and report which cases were verified in the c
 - Disable automatic submission and confirm the correct prompt is prefilled but not submitted.
 - In a fresh profile, confirm automatic closing is checked. Save it off, reload Options, and confirm it remains off. Disable automatic submission and confirm the closing control is disabled without losing its saved preference. With automatic submission on and the default automatic closing on, confirm the background tab remains open on temporary paths such as `/c/local-chatgpt%3A<UUID>`, then closes after a canonical `/c/<UUID>` path appears while the enabled form-scoped Stop button is present, without waiting for assistant text or the full response. Reopen that exact conversation and verify it loads with a non-empty response.
 - On the observed ChatGPT UI with a form-scoped contenteditable textbox and no composer ID, confirm one submission and automatic closing after a canonical `/c/<UUID>` path and new non-empty assistant markdown appear, even without a recognized Stop button or finalized message IDs. When the app retains an inactive home page or conversation, confirm only the active page supplies the composer and response evidence, and DOM observation follows active-page switches even when the old main remains connected.
-- Starting with an empty composer and again with a synthetic restored home draft, share and verify one submitted turn containing only the new prompt. Open a fresh `https://chatgpt.com/` without a query or marker and verify the submitted prompt is not restored. Repeat with auto-close off. Never clear an unrelated draft.
+- Starting with an empty composer and again with a synthetic restored home draft, share and verify one submitted turn containing only the new prompt. Open a fresh `https://chatgpt.com/` without a query or marker, choose **New chat** if redirected to Dot, and verify the submitted prompt is not restored. Repeat with auto-close off. Never clear an unrelated draft.
 - Confirm user text and empty assistant placeholders do not trigger closing; temporary conversation paths without a verified streaming-completion transition remain open.
 - Reload the extension and confirm automation settings retain their saved values.
 

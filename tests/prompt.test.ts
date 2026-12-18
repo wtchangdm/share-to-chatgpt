@@ -227,10 +227,10 @@ test("automatic submission and closing settings are restored", () => {
   );
 });
 
-test("the dispatch URL carries only the encoded marker", () => {
+test("the dispatch URL avoids the bare-home Dot redirect with only a fixed query and encoded marker", () => {
   assert.equal(
     buildChatGPTUrl("dispatch/#123"),
-    "https://chatgpt.com/#share-to-chatgpt-dispatch=dispatch%2F%23123"
+    "https://chatgpt.com/?new-chat=true#share-to-chatgpt-dispatch=dispatch%2F%23123"
   );
 });
 

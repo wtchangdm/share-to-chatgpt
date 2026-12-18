@@ -400,7 +400,7 @@ test("only canonical UUID conversation paths count as persisted", () => {
   assert.equal(isPersistedConversationPath("/"), false);
 });
 
-test("the dispatch marker is consumed leaving the plain home URL", () => {
+test("consuming the dispatch marker preserves the new-chat query during startup", () => {
   const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
   const originalHistory = Object.getOwnPropertyDescriptor(globalThis, "history");
   const replacements: string[] = [];
@@ -409,7 +409,7 @@ test("the dispatch marker is consumed leaving the plain home URL", () => {
     value: {
       hash: "#share-to-chatgpt-dispatch=dispatch%2D123",
       pathname: "/",
-      search: ""
+      search: "?new-chat=true"
     }
   });
   Object.defineProperty(globalThis, "history", {
@@ -424,7 +424,7 @@ test("the dispatch marker is consumed leaving the plain home URL", () => {
 
   try {
     assert.equal(takeDispatchId(), "dispatch-123");
-    assert.deepEqual(replacements, ["/"]);
+    assert.deepEqual(replacements, ["/?new-chat=true"]);
   } finally {
     if (originalLocation) {
       Object.defineProperty(globalThis, "location", originalLocation);
