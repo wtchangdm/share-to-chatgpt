@@ -186,11 +186,18 @@ function installDom() {
   setGlobal("Node", { TEXT_NODE: 3 });
   setGlobal("InputEvent", FakeInputEvent);
   setGlobal("KeyboardEvent", FakeKeyboardEvent);
+  const sidebar = {};
   const observers = new Set<() => void>();
+  const sidebarObservers = new Set<() => void>();
   setGlobal("MutationObserver", class {
     constructor(private readonly callback: () => void) {}
-    observe(): void { observers.add(this.callback); }
-    disconnect(): void { observers.delete(this.callback); }
+    observe(node: unknown, options: MutationObserverInit): void {
+      observers.add(this.callback);
+      if (node === sidebar && options.subtree && options.attributeFilter?.includes("aria-busy")) {
+        sidebarObservers.add(this.callback);
+      }
+    }
+    disconnect(): void { observers.delete(this.callback); sidebarObservers.delete(this.callback); }
   });
   setGlobal("document", {
     get activeElement() { return focused; },
@@ -204,6 +211,7 @@ function installDom() {
         ? textarea : null;
     },
     querySelectorAll(selector: string) {
+      if (selector === "aside") return [sidebar];
       if (selector === 'aside button[type="button"][aria-label="Open profile menu"]') {
         return startup.present ? [startup.profile] : [];
       }
@@ -219,12 +227,13 @@ function installDom() {
   const clearTimer = (timer: NodeJS.Timeout) => { timers.delete(timer); clear(timer); };
   setGlobal("clearTimeout", clearTimer);
   setGlobal("clearInterval", clearTimer);
+  let poll = true;
   const windowEvents = new EventTarget();
   setGlobal("window", {
     navigation,
     addEventListener: windowEvents.addEventListener.bind(windowEvents),
     removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
-    setInterval: (fn: () => void, ms: number) => track(setInterval(fn, ms)),
+    setInterval: (fn: () => void, ms: number) => track(setInterval(() => { if (poll) fn(); }, ms)),
     setTimeout: (fn: () => void, ms: number) => track(setTimeout(fn, ms))
   });
   const search = "";
@@ -236,6 +245,15 @@ function installDom() {
 
   return {
     setGlobal, startup,
+    suspendPolling() { poll = false; },
+    loaded() {
+      startup.readyState = "complete";
+      documentEvents.dispatchEvent(new Event("readystatechange"));
+    },
+    profileReady() {
+      startup.busy = false;
+      for (const callback of [...sidebarObservers]) callback();
+    },
     get textarea() { return textarea; },
     replaceTextarea() { return textarea = createTextarea(); },
     blur() { focused = null; },
@@ -267,6 +285,7 @@ function installDom() {
     get richInsertionAttempts() { return richInsertionAttempts; },
     assertListenersReleased() {
       assert.equal(getEventListeners(documentEvents, "visibilitychange").length, 0);
+      assert.equal(getEventListeners(documentEvents, "readystatechange").length, 0);
       assert.equal(getEventListeners(navigation, "currententrychange").length, 0);
       for (const type of ["pointerdown", "click", "keydown", "beforeinput", "input"]) {
         assert.equal(getEventListeners(windowEvents, type).length, 0, type);
@@ -563,6 +582,49 @@ for (const pending of ["document", "profile missing", "profile busy", "profile d
     assert.equal(dom.textarea.value, prompt);
   });
 }
+
+for (const signal of ["load", "profile", "URL"]) {
+  test(`a background dispatch reacts to ${signal} without polling or a main mutation`, async () => {
+    const { assertDispatch } = await scenario({
+      settings: { autoClose: signal === "URL", expiresAt: Date.now() + 1_000 },
+      setup(dom) {
+        dom.suspendPolling();
+        if (signal === "load") {
+          dom.startup.readyState = "interactive";
+          setImmediate(() => dom.loaded());
+        }
+        if (signal === "profile") {
+          dom.startup.busy = true;
+          setImmediate(() => dom.profileReady());
+        }
+      },
+      onSubmit(dom) {
+        if (signal === "URL") {
+          dom.setPathname(local);
+          dom.form.stopButtonAvailable = true;
+        }
+      },
+      onMessage(type, dom) {
+        if (type === "confirm-dispatch") dom.setPathname(canonical);
+      }
+    });
+    assertDispatch(signal === "URL" ? confirmed : sent, 1, [signal === "URL"]);
+  });
+}
+
+test("a background dispatch reacts to a URL-only wakeup after unobservable textarea clearing", async () => {
+  const { assertDispatch } = await scenario({
+    settings: { autoClose: false, expiresAt: Date.now() + 1_000 },
+    setup(dom) {
+      dom.suspendPolling();
+      dom.form.onSubmit = () => setImmediate(() => {
+        dom.textarea.value = "";
+        dom.setPathname(canonical);
+      });
+    }
+  });
+  assertDispatch(sent, 1, [false]);
+});
 
 test("startup gate: waits for profile readiness outside the observed main before arming", async () => {
   let readyAtArm = false;

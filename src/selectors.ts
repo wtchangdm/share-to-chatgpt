@@ -1,6 +1,7 @@
 export type ComposerElement = HTMLTextAreaElement | HTMLElement;
 
-const ACTIVE_MAIN_SELECTOR = '[data-app-shell-active-page="true"] main';
+const ACTIVE_PAGE = "data-app-shell-active-page";
+const ACTIVE_MAIN_SELECTOR = `[${ACTIVE_PAGE}="true"] main`;
 const COMPOSER_SELECTORS = [
   `${ACTIVE_MAIN_SELECTOR} form[data-chatgpt-composer] [data-composer-markdown][contenteditable="true"][role="textbox"]`,
   `${ACTIVE_MAIN_SELECTOR} form [contenteditable="true"][role="textbox"]`,
@@ -17,13 +18,30 @@ export const ASSISTANT_MESSAGE_SELECTOR =
   `${TURN_SELECTOR} [data-markdown-text-style="assistant-message"]`;
 export const RESPONSE_STOP_BUTTON_SELECTOR = 'button[type="button"][aria-label="Stop"]';
 export const SEND_BUTTON_SELECTORS = ['button[type="submit"]'] as const;
-export const OBSERVED_ATTRIBUTES = [
+const OBSERVED_ATTRIBUTES = [
+  ACTIVE_PAGE,
   "disabled", "aria-disabled", "contenteditable", "aria-label", "type",
   "data-markdown-text-style"
 ];
 
 export function findObservationRoot(): Node {
   return document.querySelector(ACTIVE_MAIN_SELECTOR) ?? document;
+}
+
+export function observeReadiness(observer: MutationObserver, root: Node, startup: boolean): void {
+  // A retained main cannot see its own page being deactivated.
+  if (root !== document) observer.observe(document, { subtree: true, attributeFilter: [ACTIVE_PAGE] });
+  if (startup) {
+    document.querySelectorAll("aside").forEach((sidebar) => {
+      observer.observe(sidebar, {
+        childList: true, subtree: true,
+        attributeFilter: ["aria-busy", "disabled", "aria-disabled", "aria-hidden", "hidden", "inert", "aria-label", "type"]
+      });
+    });
+  }
+  observer.observe(root, {
+    childList: true, subtree: true, characterData: true, attributeFilter: OBSERVED_ATTRIBUTES
+  });
 }
 
 export function findComposer(): ComposerElement | null {

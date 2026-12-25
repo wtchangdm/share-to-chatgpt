@@ -49,9 +49,9 @@ test("DOM waits observe main and react to in-place Send-to-Stop attribute change
   try {
     let ready = false;
     const result = waitFor(() => ready ? true : null, Date.now() + 1_000);
-    assert.equal(dom.observations[0]?.target, dom.root);
-    assert.ok(dom.observations[0]?.options.attributeFilter?.includes("aria-label"));
-    assert.ok(dom.observations[0]?.options.attributeFilter?.includes("type"));
+    const main = dom.observations.find(({ target }) => target === dom.root);
+    assert.ok(main?.options.attributeFilter?.includes("aria-label"));
+    assert.ok(main?.options.attributeFilter?.includes("type"));
     ready = true;
     dom.mutate();
     assert.equal(await result, true);
@@ -75,7 +75,18 @@ test("DOM waits clean up on reader errors, timeout, and a subsequent successful 
     assert.equal(await waitFor(() => null, Date.now() + 10), null);
     assert.equal(dom.disconnects, 2);
     assert.equal(await waitFor(() => true, Date.now() + 1_000), true);
-    assert.equal(dom.disconnects, 3);
+    assert.equal(dom.disconnects, 2, "an immediately ready read should not install an observer");
+  } finally { dom.restore(); }
+});
+
+test("expired, aborted and already ready waits skip all observation", async () => {
+  const dom = installObservationDom();
+  try {
+    const read = (): never => { throw new Error("unexpected read"); };
+    assert.equal(await waitFor(read, Date.now()), null);
+    assert.equal(await waitFor(read, Date.now() + 1_000, { signal: AbortSignal.abort() }), null);
+    assert.equal(await waitFor(() => false, Date.now() + 1_000), false);
+    assert.equal(dom.observations.length, 0);
   } finally { dom.restore(); }
 });
 

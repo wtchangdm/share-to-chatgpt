@@ -31,7 +31,9 @@ try {
   }
   const output = JSON.parse(browser(
     ["eval", "--stdin", "--session", session, "--json"],
-    `${bundle.outputFiles[0].text}\n${process.argv.includes("--benchmark-submission")
+    `${bundle.outputFiles[0].text}\n${process.argv.includes("--benchmark-wakeups")
+      ? "composerChecks.benchmarkWakeups()"
+      : process.argv.includes("--benchmark-submission")
       ? "composerChecks.benchmarkSubmission()"
       : process.argv.includes("--benchmark")
       ? "composerChecks.benchmarkComposerReading()"

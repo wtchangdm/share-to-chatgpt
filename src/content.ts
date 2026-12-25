@@ -8,7 +8,7 @@ import {
   isChatGPTStartupReady,
   isModelSelectorEnabled,
   isSendButtonEnabled,
-  OBSERVED_ATTRIBUTES,
+  observeReadiness,
   readComposerText,
   type ComposerElement
 } from "./selectors";
@@ -45,20 +45,29 @@ export function composerHasPrompt(composer: ComposerElement, prompt: string): bo
   return readComposerPromptMatch(composer, prompt) === true;
 }
 
-export function waitFor<T>(readValue: () => T | null, deadline: number, signal?: AbortSignal): Promise<T | null> {
+interface WaitOptions {
+  signal?: AbortSignal;
+  startup?: boolean;
+  navigation?: EventTarget;
+}
+
+export function waitFor<T>(
+  readValue: () => T | null, deadline: number, { signal, startup = false, navigation }: WaitOptions = {}
+): Promise<T | null> {
   return new Promise((resolve, reject) => {
+    // Readers are synchronous and read-only. Subscribe only if the first read
+    // misses, in the same task before page code can change the result.
+    if (signal?.aborted || Date.now() >= deadline) return resolve(null);
+    const initial = readValue();
+    if (initial !== null) return resolve(initial);
+
     let settled = false;
     let root = findObservationRoot();
-    const options: MutationObserverInit = {
-      childList: true,
-      subtree: true,
-      characterData: true,
-      attributes: true,
-      attributeFilter: OBSERVED_ATTRIBUTES
-    };
     const cleanup = (): void => {
       settled = true;
       signal?.removeEventListener("abort", cancel);
+      if (startup) document.removeEventListener("readystatechange", check);
+      navigation?.removeEventListener("currententrychange", onNavigation);
       observer.disconnect();
       clearInterval(intervalId);
       clearTimeout(timeoutId);
@@ -76,13 +85,11 @@ export function waitFor<T>(readValue: () => T | null, deadline: number, signal?:
           finish(null);
           return;
         }
-        // Page switches can retain the previous main in the DOM. Polling also
-        // detects active-page changes outside the currently observed subtree.
         const currentRoot = findObservationRoot();
         if (root !== currentRoot) {
           observer.disconnect();
           root = currentRoot;
-          observer.observe(root, options);
+          observeReadiness(observer, root, startup);
         }
         const value = readValue();
         if (value !== null) finish(value);
@@ -91,13 +98,15 @@ export function waitFor<T>(readValue: () => T | null, deadline: number, signal?:
         reject(error);
       }
     };
+    // Let synchronous history handlers finish updating the active DOM.
+    const onNavigation = (): void => queueMicrotask(check);
     const observer = new MutationObserver(check);
-    observer.observe(root, options);
+    observeReadiness(observer, root, startup);
     const intervalId = window.setInterval(check, 250);
     const timeoutId = window.setTimeout(() => finish(null), Math.max(0, deadline - Date.now()));
     signal?.addEventListener("abort", cancel, { once: true });
-    if (signal?.aborted) cancel();
-    else check();
+    if (startup) document.addEventListener("readystatechange", check);
+    navigation?.addEventListener("currententrychange", onNavigation);
   });
 }
 
@@ -188,7 +197,7 @@ class DispatchTarget {
   private closeWatch?: AbortController;
   private editWatch?: AbortController;
   private path = "/";
-  private readonly navigation = (window as Window & { navigation?: EventTarget }).navigation;
+  readonly navigation = (window as Window & { navigation?: EventTarget }).navigation;
 
   constructor() {
     this.navigation?.addEventListener("currententrychange", this.check);
@@ -332,7 +341,7 @@ async function submitAndObserve(dispatch: DispatchPayload, target: DispatchTarge
   if (!await waitFor(() => {
     target.require(dispatch.expiresAt);
     return readReadySubmission(dispatch.prompt);
-  }, dispatch.expiresAt)) {
+  }, dispatch.expiresAt, { startup: true })) {
     throw new Error(BEFORE_SEND_TIMEOUT);
   }
   target.require(dispatch.expiresAt);
@@ -382,10 +391,11 @@ async function submitAndObserve(dispatch: DispatchPayload, target: DispatchTarge
 
     // Start in the DOM-confirming read itself. Even the next microtask can
     // finish streaming before the worker has persisted confirmation.
-    const evidence = waitFor(() => target.check() ? closeCheck() : false, deadline, watch.closing)
-      .catch(() => false); // Unreadable response evidence is not a failed submission.
+    const evidence = waitFor(() => target.check() ? closeCheck() : false, deadline, {
+      signal: watch.closing, navigation: target.navigation
+    }).catch(() => false); // Unreadable response evidence is not a failed submission.
     return { evidence };
-  }, confirmBy, watch.confirmation);
+  }, confirmBy, { signal: watch.confirmation, navigation: target.navigation });
   if (!submitted) {
     throw new Error(UNCONFIRMED_SUBMISSION);
   }

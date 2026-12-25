@@ -298,14 +298,14 @@ export async function checkActivePageSelectors(): Promise<{ checks: number }> {
     verify(createAutoCloseCheck(0)() === null, "inactive-only DOM qualified for closing");
     active.setAttribute("data-app-shell-active-page", "true");
 
-    // A page switch leaves the old main connected. After polling rebinds, a
-    // mutation in the newly active main must wake the wait without another poll.
+    // Both the switch and a subsequent mutation must wake the wait without polling.
     let reads = 0;
     let accept = false;
     const pending = waitFor(() => { reads += 1; return accept ? true : null; }, Date.now() + 2_000);
     active.setAttribute("data-app-shell-active-page", "false");
     inactive.setAttribute("data-app-shell-active-page", "true");
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await Promise.resolve();
+    const sawSwitch = reads > 1;
     verify(activeMain.isConnected, "fixture detached the old main");
     const before = reads;
     accept = true;
@@ -313,6 +313,7 @@ export async function checkActivePageSelectors(): Promise<{ checks: number }> {
     await new Promise((resolve) => setTimeout(resolve, 0));
     const mutationObserved = reads > before;
     await pending;
+    verify(sawSwitch, "active page switch required polling");
     verify(mutationObserved, "observer stayed on the retained inactive main");
   } finally {
     fixture.remove();
@@ -322,7 +323,9 @@ export async function checkActivePageSelectors(): Promise<{ checks: number }> {
 
 const BENCHMARK_CLOSE_PATH = "/c/12345678-1234-1234-1234-123456789abc";
 type SubmissionResult = { arms: number; submissions: number; confirmations: number; completions: number; failures: number };
+type WakeupTimings = { ready: number; enter: number; canonical: number; close: number };
 type RunSubmission = (options?: {
+  staged?: WakeupTimings;
   onArm?: () => void | Promise<void>; prompt?: string; autoClose?: boolean
 }) => Promise<SubmissionResult>;
 
@@ -365,6 +368,7 @@ async function withSubmissionFixture<T>(check: (run: RunSubmission, foreground: 
   const stop = document.createElement("button");
   stop.type = "button";
   stop.setAttribute("aria-label", "Stop");
+  let timings: WakeupTimings | undefined;
   let result: SubmissionResult;
   let dispatch: DispatchPayload;
   let onArm: (() => void | Promise<void>) | undefined;
@@ -385,13 +389,20 @@ async function withSubmissionFixture<T>(check: (run: RunSubmission, foreground: 
       return;
     }
     event.preventDefault();
+    if (timings) timings.enter = performance.now();
     result.submissions += 1;
     textarea.value = "";
     if (dispatch.autoClose) {
       // The cleared draft confirms Enter first; a later mutation wakes response observation.
       queueMicrotask(() => {
         send.replaceWith(stop);
-        history.replaceState(null, "", BENCHMARK_CLOSE_PATH);
+        // In the staged benchmark Stop renders first; only the URL changes later.
+        const staged = timings;
+        if (staged) foreground.setTimeout(() => {
+          staged.canonical = performance.now();
+          history.replaceState(null, "", BENCHMARK_CLOSE_PATH);
+        }, 16);
+        else history.replaceState(null, "", BENCHMARK_CLOSE_PATH);
       });
     }
   });
@@ -419,13 +430,14 @@ async function withSubmissionFixture<T>(check: (run: RunSubmission, foreground: 
       } else if (message.type === "complete-dispatch" && message.closeTab === dispatch.autoClose &&
         message.closePath === (dispatch.autoClose ? BENCHMARK_CLOSE_PATH : undefined) &&
         result.confirmations === Number(dispatch.autoClose)) {
+        if (timings) timings.close = performance.now();
         result.completions += 1;
       } else throw new Error("Unexpected benchmark dispatch message");
       return { ok: true };
     } }
   });
   const run: RunSubmission = async ({
-    onArm: hook, prompt = "https://example.com/article\n\nSynthetic benchmark prompt.", autoClose = false
+    staged, onArm: hook, prompt = "https://example.com/article\n\nSynthetic benchmark prompt.", autoClose = false
   } = {}) => {
     onArm = hook;
     hookFinished = false;
@@ -436,6 +448,16 @@ async function withSubmissionFixture<T>(check: (run: RunSubmission, foreground: 
       id: "benchmark", prompt, status: "claimed", createdAt: Date.now(),
       expiresAt: Date.now() + 20_000, autoSubmit: true, autoClose
     };
+    timings = staged;
+    if (staged) {
+      const profile = fixture.querySelector("aside button")!;
+      profile.setAttribute("aria-busy", "true");
+      // Drive independent page events from the visible tab, not a throttled timer.
+      foreground.setTimeout(() => {
+        staged.ready = performance.now();
+        profile.setAttribute("aria-busy", "false");
+      }, 16);
+    }
     await runDispatch(dispatch.id);
     if (autoClose) {
       stop.replaceWith(send);
@@ -512,6 +534,30 @@ function verifySubmission(result: SubmissionResult, autoClose = false): void {
     result.completions !== 1 || result.failures !== 0) {
     throw new Error("Submission did not complete exactly once: " + JSON.stringify(result));
   }
+}
+
+export async function benchmarkWakeups(): Promise<object> {
+  const samples = 7;
+  const warmup = 2;
+  return await withSubmissionFixture(async (dispatch) => {
+    const trials: { readyToEnter: number; canonicalToCloseRequest: number; total: number }[] = [];
+    for (let i = 0; i < warmup + samples; i++) {
+      const staged = { ready: 0, enter: 0, canonical: 0, close: 0 };
+      const start = performance.now();
+      verifySubmission(await dispatch({ autoClose: true, staged }), true);
+      const { ready, enter, canonical, close } = staged;
+      if (!document.hidden || !(start < ready && ready <= enter && enter < canonical && canonical <= close)) {
+        throw new Error("Expected independent profile and canonical transitions in a hidden tab");
+      }
+      if (i >= warmup) trials.push({ readyToEnter: enter - ready, canonicalToCloseRequest: close - canonical, total: close - start });
+    }
+    const median = (key: keyof (typeof trials)[number]) =>
+      trials.map(trial => trial[key]).sort((a, b) => a - b)[Math.floor(samples / 2)];
+    return {
+      browser: navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0], samples, warmup,
+      medianMs: { readyToEnter: median("readyToEnter"), canonicalToCloseRequest: median("canonicalToCloseRequest"), total: median("total") }
+    };
+  });
 }
 
 export async function benchmarkSubmission(): Promise<object> {
