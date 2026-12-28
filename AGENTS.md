@@ -67,6 +67,15 @@ For Chrome/ChatGPT runtime changes, run applicable [manual regressions](spec.md#
 
 Composer insertion changes also require `npm run test:composer-browser` with installed `agent-browser` and Chromium. It runs `tests/browser/composer.ts` in isolation (native insertion, forced fallback, repeated use, reset, active-page selection, and takeover during arming), not a signed-in profile or substitute for live ChatGPT checks.
 
+### Evaluating default prompt changes
+
+Improve the [default prompt](spec.md#default-prompt) by targeting a misunderstanding, not a missing keyword. Prefer a rule for selecting important details over a required section or verification step. A technical prerequisite may change a decision; a short notice may need only a summary.
+
+- Before comparing versions, identify which facts or caveats would change the takeaway for each source. Include unrelated topics, a simple page, and partial or blocked access to catch overfitting.
+- Compare one change at a time on the same inputs and model. Repeat in fresh chats and vary the order when feasible. Verify the actual prompt: [saved text](spec.md#settings) overrides a changed default.
+- Assess accuracy, important omissions, and unnecessary detail together. Report per-source counts and trade-offs. Keyword counts and median length are not quality scores. Do not turn a perfect result on a small sample into a release threshold.
+- Start with synthetic cases. For [authorized live tests](#live-chatgpt-troubleshooting), use reviewer feedback for quality judgments and respect the [response privacy limits](#implementation-constraints). Delivery tests verify what was sent, not answer quality.
+
 ## Chrome Web Store release preparation
 
 Keep [store copy, declarations, reviewer instructions, and assets](store/listing.md) and [privacy policy](PRIVACY.md) aligned with the final build. Unlisted and public releases receive the same review.
