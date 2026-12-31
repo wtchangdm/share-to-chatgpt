@@ -55,8 +55,8 @@ URL cleanup, prompt construction, dispatch hot paths, DOM observation/polling, a
 | `benchmark:composer-reading` | Multiline textarea/contenteditable reads; requires `agent-browser` and Chromium |
 | `benchmark:auto-close-observation` | Auto-close checks with canonical Stop, canonical markdown, and temporary-path completion |
 | `benchmark:dispatch-policy` | Claim/arm transitions with a bound target tab |
-| `benchmark:shortcut` | Shortcut invocation to bound navigation; mocked Chrome calls and full session reads |
-| `benchmark:wakeups` | Hidden Chromium dispatch with separate sidebar-ready and URL-only transitions and mocked worker replies; requires `agent-browser` and Chromium |
+| `benchmark:shortcut` | Shortcut to bound navigation; add `-- --lifecycle` for default-prompt confirmation and JSON sizes (mocked Chrome) |
+| `benchmark:wakeups` | Hidden Chromium dispatch with sidebar and URL transitions, mocked worker replies; add `-- --late-sidebar` for delayed mount (requires `agent-browser` and Chromium) |
 | `benchmark:submission` | Submit-only and confirmed auto-close request in a hidden Chromium fixture with mocked worker replies; requires `agent-browser` and Chromium |
 
 ## Validation

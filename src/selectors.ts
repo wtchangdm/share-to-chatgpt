@@ -24,23 +24,19 @@ const OBSERVED_ATTRIBUTES = [
   "data-markdown-text-style"
 ];
 
-export function findObservationRoot(): Node {
-  return document.querySelector(ACTIVE_MAIN_SELECTOR) ?? document;
+export function findObservationRoot(startup = false): Node {
+  // The sidebar can mount or be replaced outside main while awaiting startup.
+  return startup ? document : document.querySelector(ACTIVE_MAIN_SELECTOR) ?? document;
 }
 
 export function observeReadiness(observer: MutationObserver, root: Node, startup: boolean): void {
   // A retained main cannot see its own page being deactivated.
   if (root !== document) observer.observe(document, { subtree: true, attributeFilter: [ACTIVE_PAGE] });
-  if (startup) {
-    document.querySelectorAll("aside").forEach((sidebar) => {
-      observer.observe(sidebar, {
-        childList: true, subtree: true,
-        attributeFilter: ["aria-busy", "disabled", "aria-disabled", "aria-hidden", "hidden", "inert", "aria-label", "type"]
-      });
-    });
-  }
   observer.observe(root, {
-    childList: true, subtree: true, characterData: true, attributeFilter: OBSERVED_ATTRIBUTES
+    childList: true, subtree: true, characterData: true,
+    attributeFilter: startup
+      ? [...OBSERVED_ATTRIBUTES, "aria-busy", "aria-hidden", "hidden", "inert"]
+      : OBSERVED_ATTRIBUTES
   });
 }
 
@@ -55,21 +51,23 @@ export function findComposer(): ComposerElement | null {
   return null;
 }
 
-export function findComposerForm(composer: ComposerElement): HTMLFormElement | null {
+function formButton(composer: ComposerElement, selector: string): HTMLButtonElement | null {
   const form = composer.closest("form");
-  return form instanceof HTMLFormElement ? form : null;
-}
-
-export function findSendButton(composer: ComposerElement): HTMLButtonElement | null {
-  const button = findComposerForm(composer)?.querySelector(SEND_BUTTON_SELECTORS[0]);
+  const button = form instanceof HTMLFormElement && form.querySelector(selector);
   return button instanceof HTMLButtonElement ? button : null;
 }
 
+export function findSendButton(composer: ComposerElement): HTMLButtonElement | null {
+  return formButton(composer, SEND_BUTTON_SELECTORS[0]);
+}
+
+export function findResponseStopButton(composer: ComposerElement): HTMLButtonElement | null {
+  return formButton(composer, RESPONSE_STOP_BUTTON_SELECTOR);
+}
+
 export function isModelSelectorEnabled(composer: ComposerElement): boolean {
-  const button = findComposerForm(composer)?.querySelector(
-    'button[type="button"][aria-label="Select ChatGPT model"]'
-  );
-  return button instanceof HTMLButtonElement && isSendButtonEnabled(button);
+  const button = formButton(composer, 'button[type="button"][aria-label="Select ChatGPT model"]');
+  return button !== null && isSendButtonEnabled(button);
 }
 
 export function isChatGPTStartupReady(): boolean {
@@ -89,11 +87,6 @@ export function isChatGPTStartupReady(): boolean {
   if (!profile || !isSendButtonEnabled(profile)) return false;
   const busy = profile.getAttribute("aria-busy");
   return busy === null || busy === "false";
-}
-
-export function findResponseStopButton(composer: ComposerElement): HTMLButtonElement | null {
-  const button = findComposerForm(composer)?.querySelector(RESPONSE_STOP_BUTTON_SELECTOR);
-  return button instanceof HTMLButtonElement ? button : null;
 }
 
 export function isSendButtonEnabled(button: HTMLButtonElement): boolean {

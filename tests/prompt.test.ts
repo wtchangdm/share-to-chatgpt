@@ -97,6 +97,12 @@ test("cleanup removes duplicate and percent-encoded tracking parameter names", (
   );
 });
 
+test("cleanup preserves empty fields around retained data, malformed escapes and fragment bytes", () => {
+  const url = "https://example.org/?&utm_medium&x=?utm_id&%ff=1&%75tm_id&&#?utm_term=x";
+  assert.equal(buildPrompt(url, urlOnlySettings), "https://example.org/?&x=?utm_id&%ff=1&&#?utm_term=x");
+  assert.equal(buildPrompt("https://example.org/?&utm_id&&#x", urlOnlySettings), "https://example.org/#x");
+});
+
 test("cleanup is case-sensitive and does not inspect URL fragments", () => {
   const value =
     "https://example.com/path?UTM_SOURCE=keep#?utm_source=fragment";
@@ -245,6 +251,16 @@ test("automatic closing uses narrow response-state markers", () => {
     RESPONSE_STOP_BUTTON_SELECTOR,
     'button[type="button"][aria-label="Stop"]'
   );
+});
+
+test("only dispatch-marked navigations load the document-start script", () => {
+  const { content_scripts } = JSON.parse(readFileSync("manifest.json", "utf8"));
+  assert.deepEqual(content_scripts, [{
+    matches: ["https://chatgpt.com/*"],
+    include_globs: [`*${new URL(buildChatGPTUrl("")).hash}*`],
+    js: ["dist/content.js"],
+    run_at: "document_start"
+  }]);
 });
 
 test("the manifest requests only the required extension permissions", () => {

@@ -11,6 +11,6 @@ await build({
   platform: "browser",
   target: "chrome120",
   sourcemap: true,
-  minify: false,
+  minify: true,
   logLevel: "info"
 });

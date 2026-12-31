@@ -110,13 +110,13 @@ src/
   types.ts            Settings, dispatch, and message types
 ```
 
-Framework-free; esbuild bundles three browser entry points into `dist/`.
+Framework-free; esbuild bundles and minifies three browser entry points into `dist/`.
 
 `scripts/package.mjs` allowlists only `manifest.json` (ZIP root), `options.html`, `options.css`, three JavaScript bundles, and four manifest PNG icons. It replaces the versioned archive only on success, without changing runtime permissions or behavior. See [release preparation](AGENTS.md#chrome-web-store-release-preparation).
 
 ## Permissions
 
-Permissions: `activeTab`, `contextMenus`, `scripting`, `storage`; host access: `https://chatgpt.com/*` only. The static content script runs there at `document_start` to capture the dispatch marker before application history changes. `scripting` uses temporary `activeTab` access only for the link-or-page command.
+Permissions: `activeTab`, `contextMenus`, `scripting`, `storage`; host access: `https://chatgpt.com/*` only. The static content script uses `include_globs` to load only on URLs containing `#share-to-chatgpt-dispatch=`. It rechecks the hash at `document_start` before application history changes. `scripting` uses temporary `activeTab` access only for the link-or-page command.
 
 No all-sites permission, paid OpenAI API, ChatGPT `/backend-api/` access, or third-party telemetry. Minimum Chrome version and production build target: 120.
 
@@ -128,10 +128,10 @@ No all-sites permission, paid OpenAI API, ChatGPT `/backend-api/` access, or thi
 4. Navigate to `https://chatgpt.com/?new-chat=true#share-to-chatgpt-dispatch=<UUID>`. The fixed query avoids the observed redirect from the bare home page to `/dots/…`. It contains no dispatch or prompt data.
 5. The content script does nothing in ChatGPT tabs without this marker.
 6. For a marked tab, it removes only the hash with `history.replaceState`, preserving `?new-chat=true` during startup, and claims the matching session payload through extension messaging.
-7. The service worker verifies the sender's bound tab ID and changes the dispatch state to `claimed`.
+7. The worker verifies the sender’s binding and persists `claimed` without the prompt. Only the successful claim reply carries the prompt; an empty or missing prompt cannot authorize insertion or submission.
 8. The content script verifies the expected prompt or injects it and verifies the resulting composer state.
 9. If `autoSubmit` is disabled, the dispatch completes in the `claimed` state and the tab remains open.
-10. If `autoSubmit` is enabled, the content script requests the `claimed → submitting` transition before invoking submission. When auto-close is enabled, the successful transition extends the dispatch expiry to approximately 120 seconds so conversation persistence or the response-completion fallback can be verified.
+10. If `autoSubmit` is enabled, the content script requests the `claimed → submitting` transition before invoking submission. The reply contains only the dispatch ID, status, and expiry. When auto-close is enabled, the successful transition extends the dispatch expiry to approximately 120 seconds so conversation persistence or the response-completion fallback can be verified.
 11. For auto-close, begin observing the response in the DOM read that confirms submission, before the worker persists `submitting → confirmed`. Closing requires both signals. With auto-close off, DOM confirmation completes the dispatch directly from `submitting`.
 12. A successful or final failed dispatch removes its session payload, tab index, and any dispatch-local badge-ownership markers. Closing the target tab also removes its state.
 
@@ -141,9 +141,9 @@ The source action shows blue `…` during its latest dispatch, then green `✓` 
 
 ## Readiness and time bounds
 
-Each wait checks immediately and installs observers and timers only if the check is still pending. Readiness uses `MutationObserver` on `[data-app-shell-active-page="true"] main` (the document until that active main exists), rebinding whenever the active root changes, even if React retains the previous main in the DOM. It observes child/text changes and `disabled`, `aria-disabled`, `contenteditable`, `aria-label`, `type`, and `data-markdown-text-style`, including in-place Send-to-Stop changes. A document-wide attribute filter detects `data-app-shell-active-page` switches outside the main. Before arming, document readiness events and changes to existing sidebar controls also wake the check. During submission confirmation and response observation, Navigation API entry changes schedule a microtask to recheck even without a DOM mutation. Events alone never prove readiness, submission, or safe closing.
+Each wait checks immediately and installs observers and timers only if the check is still pending. Readiness uses `MutationObserver` on `[data-app-shell-active-page="true"] main` (the document until that active main exists), rebinding whenever the active root changes, even if React retains the previous main in the DOM. It observes child/text changes and `disabled`, `aria-disabled`, `contenteditable`, `aria-label`, `type`, and `data-markdown-text-style`, including in-place Send-to-Stop changes. A document-wide attribute filter detects `data-app-shell-active-page` switches outside the main. Only while waiting to arm, observe the document instead of main so that a late or replaced sidebar, profile readiness attributes, and document readiness events wake the check. Selector scope does not change. During submission confirmation and response observation, Navigation API entry changes schedule a microtask to recheck even without a DOM mutation. Events alone never prove readiness, submission, or safe closing.
 
-Bounded 250 ms polling covers missed changes (such as a sidebar mounted later or CSS-only visibility changes); no fixed page-load sleep is used. Success, cancellation, timeout, and reader failure release observers, event listeners, and timers.
+Bounded 250 ms polling covers missed changes such as CSS-only visibility changes; no fixed page-load sleep is used. Success, cancellation, timeout, and reader failure release observers, event listeners, and timers.
 
 A pending or claimed dispatch expires approximately 20 seconds after creation. Arming an auto-close dispatch extends its expiry to approximately 120 seconds from that transition; other armed dispatches retain the original expiry. On startup the worker reconciles session indexes and markers with live payloads, consumes expired records, and restores timers for the remaining leases. Each dispatch message and the sweep before a new dispatch also check expiry. Timers provide prompt cleanup while the worker remains active; correctness does not depend on exact timer delivery.
 
@@ -181,7 +181,7 @@ Use `button[type="submit"]` inside the composer's form as a readiness and confir
 
 ### Submission readiness
 
-Before arming and again after the arming reply, require a fully loaded document (`document.readyState === "complete"`) and exactly one visible `aside button[type="button"][aria-label="Open profile menu"]` outside hidden, aria-hidden, or inert subtrees. It must be enabled with `aria-busy` absent or `false`. The expanded sidebar and collapsed rail can coexist with different loading states; never use an inactive copy. Bounded polling covers changes outside the active main. The current UI enables it while still busy. Use only its control state, not profile data; this is a startup signal, not proof of server-side authentication. Prefill alone does not wait for it.
+Before arming and again after the arming reply, require a fully loaded document (`document.readyState === "complete"`) and exactly one visible `aside button[type="button"][aria-label="Open profile menu"]` outside hidden, aria-hidden, or inert subtrees. It must be enabled with `aria-busy` absent or `false`. The expanded sidebar and collapsed rail can coexist with different loading states; never use an inactive copy. The current UI enables it while still busy. Use only its control state, not profile data; this is a startup signal, not proof of server-side authentication. Prefill alone does not wait for it.
 
 Also require an enabled `button[type="button"][aria-label="Select ChatGPT model"]` in the composer's form, respecting both `disabled` and `aria-disabled`. The observed startup UI can expose an enabled Send button before the model selector appears or becomes enabled. Send alone is not sufficient readiness evidence. Wait within the existing dispatch deadline; do not add a fixed delay or retry a submission.
 

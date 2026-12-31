@@ -186,14 +186,13 @@ function installDom() {
   setGlobal("Node", { TEXT_NODE: 3 });
   setGlobal("InputEvent", FakeInputEvent);
   setGlobal("KeyboardEvent", FakeKeyboardEvent);
-  const sidebar = {};
   const observers = new Set<() => void>();
   const sidebarObservers = new Set<() => void>();
   setGlobal("MutationObserver", class {
     constructor(private readonly callback: () => void) {}
     observe(node: unknown, options: MutationObserverInit): void {
       observers.add(this.callback);
-      if (node === sidebar && options.subtree && options.attributeFilter?.includes("aria-busy")) {
+      if (node === document && options.childList && options.subtree && options.attributeFilter?.includes("aria-busy")) {
         sidebarObservers.add(this.callback);
       }
     }
@@ -211,7 +210,6 @@ function installDom() {
         ? textarea : null;
     },
     querySelectorAll(selector: string) {
-      if (selector === "aside") return [sidebar];
       if (selector === 'aside button[type="button"][aria-label="Open profile menu"]') {
         return startup.present ? [startup.profile] : [];
       }
@@ -526,6 +524,13 @@ async function scenario({ settings, setup, onSubmit, onMessage }: Scenario) {
     dom.restore();
   }
 }
+
+test("a claim without usable prompt data cannot overwrite a draft", async () => {
+  const { dom, assertDispatch } = await scenario({ settings: { prompt: " " } });
+  assertDispatch(claimFailed, 0);
+  assert.equal(dom.textarea.inputEvents.length, 0);
+  assert.equal(dom.textarea.value, prompt);
+});
 
 test("submission never clicks Send, even when Enter is ignored", async () => {
   const { assertDispatch } = await scenario({

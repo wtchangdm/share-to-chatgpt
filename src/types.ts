@@ -12,7 +12,8 @@ export type DispatchStatus = "pending" | "claimed" | "submitting" | "confirmed";
 
 export interface DispatchPayload {
   id: string;
-  prompt: string;
+  // Only pending storage and the one successful claim carry the prompt.
+  prompt?: string;
   sourceTabId?: number;
   targetTabId?: number;
   createdAt: number;
@@ -21,6 +22,9 @@ export interface DispatchPayload {
   autoSubmit: boolean;
   autoClose: boolean;
 }
+
+export type PromptDispatch = DispatchPayload & { prompt: string };
+export type DispatchLease = Pick<DispatchPayload, "id" | "status" | "expiresAt">;
 
 export type ContentMessage = { dispatchId: string } & (
   | { type: "claim-dispatch" }
@@ -34,5 +38,5 @@ export type ContentMessage = { dispatchId: string } & (
 export type CompleteDispatchMessage = Extract<ContentMessage, { type: "complete-dispatch" }>;
 
 export type DispatchResponse =
-  | { ok: true; dispatch?: DispatchPayload }
+  | { ok: true; dispatch?: DispatchPayload | DispatchLease }
   | { ok: false; error: string };

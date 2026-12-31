@@ -26,7 +26,6 @@ const CONTEXT_MENU_ID = "send-link-to-chatgpt";
 const SETTINGS_KEY = "settings";
 const TAB_PREFIX = "tab-dispatch:";
 const SOURCE_STATUS_PREFIX = "source-status:";
-const LEGACY_ACTIVATION_PREFIX = "target-activated:";
 const SUPERSEDED_PREFIX = "target-superseded:";
 const DISPATCH_TIMEOUT_MS = 20_000;
 const AUTO_CLOSE_RESPONSE_TIMEOUT_MS = 120_000;
@@ -35,10 +34,10 @@ const SUCCESS_BADGE_MS = 2_000;
 const PROGRESS_ACTION_TITLE = "Share to ChatGPT: dispatch in progress";
 const SUBMITTED_ACTION_TITLE = "Share to ChatGPT: prompt submitted";
 const PREFILLED_ACTION_TITLE = "Share to ChatGPT: prompt ready in ChatGPT";
-const sourceStatusQueues = new Map<number, Promise<void>>();
+const queueSourceStatus = serialQueue<number>();
+const queueDispatch = serialQueue<string>();
 // Preserve invocation ordering and navigation cleanup even if an owner write fails.
 const unpersistedSourceOwners = new Map<number, string>();
-const dispatchQueues = new Map<string, Promise<void>>();
 
 interface TargetWatch {
   id: string;
@@ -68,17 +67,9 @@ function runBackground(task: Promise<void>): void {
   });
 }
 
-function dispatchKey(dispatchId: string): string {
-  return `${DISPATCH_STORAGE_PREFIX}${dispatchId}`;
-}
-
-function tabKey(tabId: number): string {
-  return `${TAB_PREFIX}${tabId}`;
-}
-
-function sourceStatusKey(tabId: number): string {
-  return `${SOURCE_STATUS_PREFIX}${tabId}`;
-}
+const dispatchKey = (id: string) => DISPATCH_STORAGE_PREFIX + id;
+const tabKey = (tabId: number) => TAB_PREFIX + tabId;
+const sourceStatusKey = (tabId: number) => SOURCE_STATUS_PREFIX + tabId;
 
 async function sessionValue<T = unknown>(key: string): Promise<T | undefined> {
   return (await chrome.storage.session.get(key))[key] as T | undefined;
@@ -88,8 +79,8 @@ function getDispatch(id: string): Promise<DispatchPayload | undefined> {
   return sessionValue<DispatchPayload>(dispatchKey(id));
 }
 
-async function saveDispatch(dispatch: DispatchPayload): Promise<void> {
-  await chrome.storage.session.set({ [dispatchKey(dispatch.id)]: dispatch });
+function saveDispatch(dispatch: DispatchPayload): Promise<void> {
+  return chrome.storage.session.set({ [dispatchKey(dispatch.id)]: dispatch });
 }
 
 async function writeBadge(tabId: number, text: string, color: string): Promise<void> {
@@ -108,22 +99,17 @@ function setFailureDiagnostic(tabId: number, error: string): Promise<void> {
   return setTabStatus(tabId, "!", getFailureActionTitle(error));
 }
 
-// Return cleanup for this entry only: settling a task must not release its successor.
-function setQueueTail<K>(queue: Map<K, Promise<void>>, key: K, tail: Promise<void>): () => void {
-  queue.set(key, tail);
-  return () => { if (queue.get(key) === tail) queue.delete(key); };
-}
-
-function queueDispatch<T>(id: string, update: () => Promise<T>): Promise<T> {
-  const result = (dispatchQueues.get(id) ?? Promise.resolve()).then(update);
-  const settled = result.then(() => undefined, () => undefined);
-  return result.finally(setQueueTail(dispatchQueues, id, settled));
-}
-
-function queueSourceStatus(tabId: number, update: () => Promise<void>): Promise<void> {
-  const previous = sourceStatusQueues.get(tabId) ?? Promise.resolve();
-  const result = previous.catch(() => undefined).then(update);
-  return result.finally(setQueueTail(sourceStatusQueues, tabId, result));
+// A rejected task still releases its successor. Only the tail can retire a key.
+function serialQueue<K>() {
+  const tails = new Map<K, Promise<unknown>>();
+  const idle = Promise.resolve();
+  return <T>(key: K, task: () => Promise<T>): Promise<T> => {
+    const result = (tails.get(key) ?? idle).then(task, task);
+    tails.set(key, result);
+    const release = () => { if (tails.get(key) === result) tails.delete(key); };
+    void result.then(release, release);
+    return result;
+  };
 }
 
 function watchTarget(tabId: number, id: string): TargetWatch {
@@ -244,9 +230,7 @@ async function clearBoundDispatch(id: string, tabId: number, keys: string[]): Pr
 }
 
 async function failDispatch(dispatch: DispatchPayload, error: string): Promise<void> {
-  console.error(`[Share to ChatGPT] ${error}`, {
-    dispatchId: dispatch.id
-  });
+  console.error(`[Share to ChatGPT] ${error}`, { dispatchId: dispatch.id });
   await Promise.all([
     setSourceFailureStatus(dispatch, error),
     setTargetFailureStatus(dispatch, error),
@@ -287,11 +271,8 @@ async function expireDispatch(dispatchId: string): Promise<void> {
   });
 }
 
-function scheduleExpiration(dispatch: DispatchPayload): void {
-  const delay = Math.max(0, dispatch.expiresAt - Date.now());
-  setTimeout(() => {
-    runBackground(expireDispatch(dispatch.id));
-  }, delay);
+function scheduleExpiration({ id, expiresAt }: DispatchPayload): void {
+  setTimeout(() => runBackground(expireDispatch(id)), Math.max(0, expiresAt - Date.now()));
 }
 
 async function readSettings(): Promise<Settings> {
@@ -310,8 +291,7 @@ async function createDispatch(
     // waiting for storage, action updates, or an earlier invocation's lookup.
     const [targetUrl] = await Promise.all([readTarget(), startSourceStatus(owner)]);
     if (!targetUrl) throw new Error("The active tab URL is unavailable.");
-    await cleanExpiredDispatches();
-    const settings = await readSettings();
+    const [settings] = await Promise.all([readSettings(), cleanExpiredDispatches()]);
     const prompt = buildPrompt(targetUrl, settings);
     const now = Date.now();
     dispatch = {
@@ -375,25 +355,17 @@ async function registerContextMenu(): Promise<void> {
 }
 
 function isContentMessage(value: unknown): value is ContentMessage {
-  if (!value || typeof value !== "object") {
-    return false;
+  if (!value || typeof value !== "object" || !("type" in value) ||
+      !("dispatchId" in value) || typeof value.dispatchId !== "string") return false;
+  switch (value.type) {
+    case "fail-dispatch": return "error" in value && typeof value.error === "string";
+    case "complete-dispatch": return "closeTab" in value && typeof value.closeTab === "boolean";
+    case "claim-dispatch":
+    case "check-insertion":
+    case "arm-dispatch":
+    case "confirm-dispatch": return true;
+    default: return false;
   }
-
-  const candidate = value as { type?: unknown; dispatchId?: unknown; error?: unknown };
-  if (typeof candidate.dispatchId !== "string") {
-    return false;
-  }
-
-  if (candidate.type === "fail-dispatch") {
-    return typeof candidate.error === "string";
-  }
-
-  if (candidate.type === "complete-dispatch") {
-    return typeof (candidate as { closeTab?: unknown }).closeTab === "boolean";
-  }
-
-  return candidate.type === "claim-dispatch" || candidate.type === "check-insertion" ||
-    candidate.type === "arm-dispatch" || candidate.type === "confirm-dispatch";
 }
 
 function isChatGPTSender(sender: chrome.runtime.MessageSender): sender is chrome.runtime.MessageSender & {
@@ -441,15 +413,25 @@ async function handleContentMessage(
   const tabId = sender.tab.id;
   const watch = watchTarget(tabId, dispatch.id);
 
-  if (message.type === "claim-dispatch" || message.type === "arm-dispatch") {
-    const transition = message.type === "claim-dispatch" ? claimDispatch(dispatch, tabId) : armDispatch(dispatch, tabId);
-    if (!transition.ok) return transition;
-    const next = transition.dispatch;
-    const extendLease = next.status === "submitting" && next.autoClose;
-    if (extendLease) next.expiresAt = Date.now() + AUTO_CLOSE_RESPONSE_TIMEOUT_MS;
+  if (message.type === "claim-dispatch") {
+    const claim = claimDispatch(dispatch, tabId);
+    if (!claim.ok) return claim;
+    // Claim is one-way: only this reply needs the prompt, not later reads or writes.
+    const state = { ...claim.dispatch };
+    delete state.prompt;
+    await saveDispatch(state);
+    return claim;
+  }
+
+  if (message.type === "arm-dispatch") {
+    const armed = armDispatch(dispatch, tabId);
+    if (!armed.ok) return armed;
+    const next = armed.dispatch;
+    if (next.autoClose) next.expiresAt = Date.now() + AUTO_CLOSE_RESPONSE_TIMEOUT_MS;
     await saveDispatch(next);
-    if (extendLease) scheduleExpiration(next);
-    return transition;
+    if (next.autoClose) scheduleExpiration(next);
+    const { id, status, expiresAt } = next;
+    return { ok: true, dispatch: { id, status, expiresAt } };
   }
 
   if (message.type === "check-insertion") {
@@ -614,7 +596,6 @@ async function recoverSession(): Promise<void> {
   const entries = await retryRecovery(() => chrome.storage.session.get(null));
   // The snapshot discovers work; it never authorizes removal or automation.
   const targets = new Map<string, Set<number>>();
-  const legacyKeys: string[] = [];
   for (const [key, value] of Object.entries(entries)) {
     let id: string;
     let tabId: number | undefined;
@@ -625,9 +606,6 @@ async function recoverSession(): Promise<void> {
     } else if (key.startsWith(DISPATCH_STORAGE_PREFIX)) {
       id = key.slice(DISPATCH_STORAGE_PREFIX.length);
       tabId = (value as DispatchPayload | null)?.targetTabId;
-    } else if (key.startsWith(LEGACY_ACTIVATION_PREFIX)) {
-      legacyKeys.push(key);
-      continue;
     } else if (key.startsWith(SUPERSEDED_PREFIX)) id = key.slice(SUPERSEDED_PREFIX.length);
     else continue;
     const tabs = targets.get(id) ?? new Set<number>();
@@ -637,7 +615,6 @@ async function recoverSession(): Promise<void> {
   const repairs = Array.from(targets, ([id, tabs]) =>
     retryRecovery(() => queueDispatch(id, () => reconcileDispatch(id, tabs)))
   );
-  if (legacyKeys.length) repairs.push(retryRecovery(() => chrome.storage.session.remove(legacyKeys)));
   await Promise.all(repairs);
   bindingsRecovered = true;
 }
@@ -676,20 +653,10 @@ async function cleanExpiredDispatches(): Promise<void> {
   await Promise.all(expired.map(dispatch => expireDispatch(dispatch.id)));
 }
 
-chrome.runtime.onInstalled.addListener(() => {
-  runBackground(registerContextMenu());
-});
-
-chrome.action.onClicked.addListener((tab) => {
-  runBackground(createDispatch(tab.id, () => tab.url));
-});
-
+chrome.runtime.onInstalled.addListener(() => runBackground(registerContextMenu()));
+chrome.action.onClicked.addListener(tab => runBackground(createDispatch(tab.id, () => tab.url)));
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId !== CONTEXT_MENU_ID) {
-    return;
-  }
-
-  runBackground(createDispatch(tab?.id, () => info.linkUrl));
+  if (info.menuItemId === CONTEXT_MENU_ID) runBackground(createDispatch(tab?.id, () => info.linkUrl));
 });
 
 chrome.commands.onCommand.addListener((command, tab) => {

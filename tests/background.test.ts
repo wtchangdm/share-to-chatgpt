@@ -71,7 +71,6 @@ test("the background dispatch lifecycle binds, advances, and consumes state", as
     return dispatch;
   }
   const visited = seed("persisted-visit", 701, "pending");
-  session.set("target-activated:persisted-visit", true);
   const startup = seed("worker-startup-expiry", 100, "confirmed", true);
   seed("interrupted-veto-cleanup", 702, "confirmed");
   session.delete("tab-dispatch:702");
@@ -83,8 +82,6 @@ test("the background dispatch lifecycle binds, advances, and consumes state", as
   const bad = seed("lost-target", 852, "pending");
   session.set("tab-dispatch:852", recovered.id); // Wrong tab for an otherwise valid payload.
   session.set("tab-dispatch:853", "missing-payload");
-  session.set("target-activated:missing-payload", true);
-  session.set("target-activated:no-index-or-payload", true);
   session.set("tab-dispatch:854", "concurrent-bind");
   session.set("tab-dispatch:855", "orphan-before-reassignment");
   const reassigned = seed("previous-owner", 856, "confirmed");
@@ -343,8 +340,7 @@ test("the background dispatch lifecycle binds, advances, and consumes state", as
     await t.test("startup reconciles orphan metadata without breaking valid or concurrently completed bindings", async (st) => {
       st.after(() => dropPayloads(bad.id, reassigned.id, newOwner.id, "concurrent-bind", "replacement"));
       await tick();
-      assertAbsent(`dispatch:${bad.id}`, `dispatch:${reassigned.id}`, "tab-dispatch:852", "tab-dispatch:853",
-        "target-activated:missing-payload", "target-activated:no-index-or-payload");
+      assertAbsent(`dispatch:${bad.id}`, `dispatch:${reassigned.id}`, "tab-dispatch:852", "tab-dispatch:853");
       assert.equal(session.get("tab-dispatch:856"), newOwner.id);
       assert.equal(session.get("tab-dispatch:854"), "concurrent-bind");
       assert.equal(session.get("tab-dispatch:855"), "replacement");
@@ -371,12 +367,12 @@ test("the background dispatch lifecycle binds, advances, and consumes state", as
       assert.equal(session.has(`dispatch:${valid.id}`), true);
       assert.equal(session.get("tab-dispatch:880"), valid.id);
     });
-    await t.test("an active target can advance despite a prior worker's legacy activation marker", async () => {
+    await t.test("an active target can advance after worker startup", async () => {
       for (const type of ["claim-dispatch", "check-insertion", "arm-dispatch", "confirm-dispatch"] as const) {
         assert.equal((await send({ type, dispatchId: visited.id }, 701, undefined, true)).ok, true, type);
       }
       assert.deepEqual(await complete(visited, false), { ok: true });
-      assertAbsent("dispatch:persisted-visit", "target-activated:persisted-visit");
+      assertAbsent("dispatch:persisted-visit");
     });
     assert.equal(activations.listener, undefined, "tab switches must not be tracked");
     actionClickListener({
@@ -441,6 +437,8 @@ test("the background dispatch lifecycle binds, advances, and consumes state", as
       return;
     }
     assert.equal(claim.dispatch.status, "claimed");
+    assert.ok("prompt" in claim.dispatch && claim.dispatch.prompt === pending.prompt);
+    assert.equal("prompt" in dispatchEntries(session)[0]!, false, "claim must consume the stored prompt");
 
     const duplicateClaim = await sendContentMessage(
       messageListener,
@@ -471,6 +469,7 @@ test("the background dispatch lifecycle binds, advances, and consumes state", as
       assert.fail("The successful arm response did not include its dispatch.");
     }
     assert.equal(armed.dispatch.status, "submitting");
+    assert.equal("prompt" in armed.dispatch, false);
     assert.ok(armed.dispatch.expiresAt - pending.expiresAt > 90_000);
     assert.equal(dispatchEntries(session)[0]?.expiresAt, armed.dispatch.expiresAt);
 

@@ -14,7 +14,7 @@ import {
 } from "./selectors";
 import { BEFORE_SEND_TIMEOUT, READINESS_LOST, UNCONFIRMED_SUBMISSION } from "./diagnostics";
 import { isSubmissionConfirmed } from "./submission";
-import type { ContentMessage, DispatchPayload, DispatchResponse } from "./types";
+import type { ContentMessage, PromptDispatch, DispatchResponse } from "./types";
 
 const MARKER_PREFIX = "#share-to-chatgpt-dispatch=";
 const PROMPT_UPDATE_TIMEOUT_MS = 10_000;
@@ -38,7 +38,7 @@ function normalizeComposerText(text: string): string {
 
 function readComposerPromptMatch(composer: ComposerElement, prompt: string): boolean | null {
   const text = readComposerText(composer);
-  return text === null ? null : normalizeComposerText(text) === normalizeComposerText(prompt);
+  return text === null ? null : text === prompt || normalizeComposerText(text) === normalizeComposerText(prompt);
 }
 
 export function composerHasPrompt(composer: ComposerElement, prompt: string): boolean {
@@ -62,7 +62,7 @@ export function waitFor<T>(
     if (initial !== null) return resolve(initial);
 
     let settled = false;
-    let root = findObservationRoot();
+    let root = findObservationRoot(startup);
     const cleanup = (): void => {
       settled = true;
       signal?.removeEventListener("abort", cancel);
@@ -81,11 +81,8 @@ export function waitFor<T>(
     const check = (): void => {
       if (settled) return;
       try {
-        if (Date.now() >= deadline) {
-          finish(null);
-          return;
-        }
-        const currentRoot = findObservationRoot();
+        if (Date.now() >= deadline) return finish(null);
+        const currentRoot = findObservationRoot(startup);
         if (root !== currentRoot) {
           observer.disconnect();
           root = currentRoot;
@@ -115,10 +112,7 @@ export function createAssistantResponseTracker(
   readMessageCount: () => number = countStartedAssistantMessages
 ): () => boolean {
   let started = false;
-  return () => {
-    if (!started) started = readMessageCount() > initialMessageCount;
-    return started;
-  };
+  return () => started ||= readMessageCount() > initialMessageCount;
 }
 
 export function createAutoCloseCheck(initialMessageCount: number): () => string | null {
@@ -140,8 +134,8 @@ export function createAutoCloseCheck(initialMessageCount: number): () => string 
   };
 }
 
-async function sendMessage(message: ContentMessage): Promise<DispatchResponse> {
-  return await chrome.runtime.sendMessage(message) as DispatchResponse;
+function sendMessage(message: ContentMessage): Promise<DispatchResponse> {
+  return chrome.runtime.sendMessage(message);
 }
 
 export function insertPrompt(composer: ComposerElement, prompt: string, original: string, requireTarget: () => void): void {
@@ -271,7 +265,7 @@ class DispatchTarget {
   }
 }
 
-async function preparePrompt(dispatch: DispatchPayload, target: DispatchTarget): Promise<void> {
+async function preparePrompt(dispatch: PromptDispatch, target: DispatchTarget): Promise<void> {
   const deadline = dispatch.expiresAt;
   const readComposer = (): ComposerElement | null => {
     target.require(deadline);
@@ -293,8 +287,9 @@ async function preparePrompt(dispatch: DispatchPayload, target: DispatchTarget):
   // The acknowledgment applies to this editor and draft, not later edits.
   await requireAcknowledgementBy({ type: "check-insertion", dispatchId: dispatch.id }, deadline);
   const current = readComposer();
-  if (current && composerHasPrompt(current, dispatch.prompt)) return;
-  if (current !== composer || !isModelSelectorEnabled(composer) || readComposerText(composer) !== original) {
+  const text = current && readComposerText(current);
+  if (text !== null && normalizeComposerText(text) === expected) return;
+  if (current !== composer || text !== original || !isModelSelectorEnabled(composer)) {
     throw new Error("The composer changed while checking prompt injection.");
   }
   insertPrompt(composer, dispatch.prompt, original, () => target.require(deadline));
@@ -337,7 +332,7 @@ interface CloseEvidence {
   deadline: number;
 }
 
-async function submitAndObserve(dispatch: DispatchPayload, target: DispatchTarget): Promise<CloseEvidence | null> {
+async function submitAndObserve(dispatch: PromptDispatch, target: DispatchTarget): Promise<CloseEvidence | null> {
   if (!await waitFor(() => {
     target.require(dispatch.expiresAt);
     return readReadySubmission(dispatch.prompt);
@@ -357,9 +352,7 @@ async function submitAndObserve(dispatch: DispatchPayload, target: DispatchTarge
   // Arming crosses an asynchronous boundary. Never submit a stale composer or
   // prompt captured before the service worker replied, and never re-arm/retry.
   const ready = readReadySubmission(dispatch.prompt);
-  if (!ready) {
-    throw new Error(READINESS_LOST);
-  }
+  if (!ready) throw new Error(READINESS_LOST);
   if (document.activeElement !== ready) {
     ready.focus({ preventScroll: true });
     if (document.activeElement !== ready || readReadySubmission(dispatch.prompt) !== ready) {
@@ -396,9 +389,7 @@ async function submitAndObserve(dispatch: DispatchPayload, target: DispatchTarge
     }).catch(() => false); // Unreadable response evidence is not a failed submission.
     return { evidence };
   }, confirmBy, { signal: watch.confirmation, navigation: target.navigation });
-  if (!submitted) {
-    throw new Error(UNCONFIRMED_SUBMISSION);
-  }
+  if (!submitted) throw new Error(UNCONFIRMED_SUBMISSION);
   if (submitted === true) return null;
   await requireAcknowledgementBy({ type: "confirm-dispatch", dispatchId: dispatch.id }, deadline);
   const pathname = await submitted.evidence;
@@ -415,14 +406,18 @@ async function reportFailure(dispatchId: string, error: string): Promise<void> {
 }
 
 export async function runDispatch(dispatchId: string): Promise<void> {
-  let dispatch: DispatchPayload | undefined;
+  let claimed = false;
   const target = new DispatchTarget();
   try {
     const claim = await sendMessage({ type: "claim-dispatch", dispatchId });
     if (!claim.ok || !claim.dispatch) {
       throw new Error(claim.ok ? "Dispatch payload was missing." : claim.error);
     }
-    dispatch = claim.dispatch;
+    claimed = true;
+    const payload = claim.dispatch;
+    if (payload.id !== dispatchId || payload.status !== "claimed" || !("prompt" in payload) ||
+      typeof payload.prompt !== "string" || !payload.prompt.trim()) throw new Error("Invalid claimed prompt.");
+    const dispatch = { ...payload, prompt: payload.prompt };
     await preparePrompt(dispatch, target);
     target.require(dispatch.expiresAt);
     const evidence = dispatch.autoSubmit ? await submitAndObserve(dispatch, target) : null;
@@ -439,7 +434,7 @@ export async function runDispatch(dispatchId: string): Promise<void> {
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     // Dispose the response watch without waiting for the failure reply.
-    if (dispatch) return reportFailure(dispatchId, detail);
+    if (claimed) return reportFailure(dispatchId, detail);
     console.error(`[Share to ChatGPT] ${detail}`);
   } finally {
     target.dispose();

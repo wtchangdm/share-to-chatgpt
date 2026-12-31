@@ -268,6 +268,18 @@ export async function checkActivePageSelectors(): Promise<{ checks: number }> {
     rail.hidden = true;
     verify(!isChatGPTStartupReady(), "hidden profiles accepted");
     sidebar.remove();
+    // A sidebar mounted after main must wake startup without a timer tick.
+    let startupReads = 0;
+    const startup = waitFor(() => {
+      startupReads++;
+      return isChatGPTStartupReady() ? true : null;
+    }, Date.now() + 2_000, { startup: true });
+    rail.hidden = false;
+    fixture.prepend(sidebar);
+    await Promise.resolve();
+    const wokeOnMount = startupReads > 1;
+    verify(await startup === true && wokeOnMount, "late sidebar required polling");
+    sidebar.remove();
     verify(findComposer() === composer, "retained inactive composer selected");
     verify(findObservationRoot() === activeMain, "inactive main observed");
     verify(findSendButton(composer) === active.querySelector('button[type="submit"]'),
@@ -323,7 +335,7 @@ export async function checkActivePageSelectors(): Promise<{ checks: number }> {
 
 const BENCHMARK_CLOSE_PATH = "/c/12345678-1234-1234-1234-123456789abc";
 type SubmissionResult = { arms: number; submissions: number; confirmations: number; completions: number; failures: number };
-type WakeupTimings = { ready: number; enter: number; canonical: number; close: number };
+type WakeupTimings = { lateSidebar: boolean; ready: number; enter: number; canonical: number; close: number };
 type RunSubmission = (options?: {
   staged?: WakeupTimings;
   onArm?: () => void | Promise<void>; prompt?: string; autoClose?: boolean
@@ -450,12 +462,15 @@ async function withSubmissionFixture<T>(check: (run: RunSubmission, foreground: 
     };
     timings = staged;
     if (staged) {
-      const profile = fixture.querySelector("aside button")!;
+      const sidebar = fixture.querySelector("aside")!;
+      const profile = sidebar.querySelector("button")!;
+      if (staged.lateSidebar) sidebar.remove();
       profile.setAttribute("aria-busy", "true");
       // Drive independent page events from the visible tab, not a throttled timer.
       foreground.setTimeout(() => {
         staged.ready = performance.now();
         profile.setAttribute("aria-busy", "false");
+        if (staged.lateSidebar) fixture.prepend(sidebar);
       }, 16);
     }
     await runDispatch(dispatch.id);
@@ -536,13 +551,13 @@ function verifySubmission(result: SubmissionResult, autoClose = false): void {
   }
 }
 
-export async function benchmarkWakeups(): Promise<object> {
+export async function benchmarkWakeups(lateSidebar = false): Promise<object> {
   const samples = 7;
   const warmup = 2;
   return await withSubmissionFixture(async (dispatch) => {
     const trials: { readyToEnter: number; canonicalToCloseRequest: number; total: number }[] = [];
     for (let i = 0; i < warmup + samples; i++) {
-      const staged = { ready: 0, enter: 0, canonical: 0, close: 0 };
+      const staged = { lateSidebar, ready: 0, enter: 0, canonical: 0, close: 0 };
       const start = performance.now();
       verifySubmission(await dispatch({ autoClose: true, staged }), true);
       const { ready, enter, canonical, close } = staged;
@@ -554,7 +569,7 @@ export async function benchmarkWakeups(): Promise<object> {
     const median = (key: keyof (typeof trials)[number]) =>
       trials.map(trial => trial[key]).sort((a, b) => a - b)[Math.floor(samples / 2)];
     return {
-      browser: navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0], samples, warmup,
+      browser: navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0], samples, warmup, lateSidebar,
       medianMs: { readyToEnter: median("readyToEnter"), canonicalToCloseRequest: median("canonicalToCloseRequest"), total: median("total") }
     };
   });

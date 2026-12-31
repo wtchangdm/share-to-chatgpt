@@ -43,6 +43,7 @@
   "content_scripts": [
     {
       "matches": ["https://chatgpt.com/*"],
+      "include_globs": ["*#share-to-chatgpt-dispatch=*"],
       "js": ["dist/content.js"],
       "run_at": "document_start"
     }

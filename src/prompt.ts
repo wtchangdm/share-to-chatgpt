@@ -25,90 +25,49 @@ Match depth to the material. Cut repetition and boilerplate, not essential expla
 // A bare home URL can redirect to Dot before the new-chat composer loads.
 const CHATGPT_BASE_URL = "https://chatgpt.com/?new-chat=true";
 
-const TRACKING_QUERY_PARAMETERS = [
-  "utm_id",
-  "utm_source",
-  "utm_medium",
-  "utm_campaign",
-  "utm_source_platform",
-  "utm_term",
-  "utm_content",
-  "utm_creative_format",
-  "utm_marketing_tactic",
-  "gclid",
-  "dclid",
-  "gbraid",
-  "wbraid",
-  "gad_source",
-  "gad_campaignid",
-  "srsltid",
-  "fbclid",
-  "msclkid",
-  "ttclid",
-  "li_fat_id",
-  "mc_cid",
-  "mc_eid",
-  "mc_tc"
-] as const;
+const TRACKING_NAMES = new Set([
+  "utm_id", "utm_source", "utm_medium", "utm_campaign", "utm_source_platform",
+  "utm_term", "utm_content", "utm_creative_format", "utm_marketing_tactic",
+  "gclid", "dclid", "gbraid", "wbraid", "gad_source", "gad_campaignid", "srsltid",
+  "fbclid", "msclkid", "ttclid", "li_fat_id", "mc_cid", "mc_eid", "mc_tc"
+]);
 
-const TRACKING_QUERY_PARAMETER_SET: ReadonlySet<string> =
-  new Set(TRACKING_QUERY_PARAMETERS);
-
-function decodeQueryParameterName(value: string): string {
-  if (!value.includes("%") && !value.includes("+")) {
-    return value;
-  }
-
-  try {
-    return decodeURIComponent(value.replace(/\+/g, " "));
-  } catch {
-    return value;
-  }
+function isTrackingField(field: string): boolean {
+  const equals = field.indexOf("=");
+  const name = equals < 0 ? field : field.slice(0, equals);
+  if (!name.includes("%")) return TRACKING_NAMES.has(name);
+  // Neither a literal plus nor its form-decoded space matches a listed name.
+  try { return TRACKING_NAMES.has(decodeURIComponent(name)); }
+  catch { return false; }
 }
 
 export function stripCommonTrackingParameters(value: string): string {
-  const queryStart = value.indexOf("?");
-  if (queryStart === -1) {
-    return value;
-  }
+  const query = value.indexOf("?");
+  if (query < 0) return value;
+  const hash = value.indexOf("#");
+  if (hash >= 0 && hash < query) return value;
+  const end = hash < 0 ? value.length : hash;
 
-  const fragmentStart = value.indexOf("#");
-  if (fragmentStart !== -1 && fragmentStart < queryStart) {
-    return value;
-  }
-
-  const queryEnd = fragmentStart === -1 ? value.length : fragmentStart;
-  const retainedFields: string[] = [];
-  let changed = false;
-
-  for (const field of value.slice(queryStart + 1, queryEnd).split("&")) {
-    const equalsIndex = field.indexOf("=");
-    const encodedName = equalsIndex === -1 ? field : field.slice(0, equalsIndex);
-    const name = decodeQueryParameterName(encodedName);
-    if (TRACKING_QUERY_PARAMETER_SET.has(name)) {
-      changed = true;
-    } else {
-      retainedFields.push(field);
+  // Copy retained runs only at removals. A clean query needs no field array.
+  let keep = query + 1;
+  let retained = "";
+  for (let start = keep; start < end;) {
+    const amp = value.indexOf("&", start);
+    const stop = amp < 0 || amp > end ? end : amp;
+    if (isTrackingField(value.slice(start, stop))) {
+      retained += value.slice(keep, start);
+      keep = stop + 1;
     }
+    start = stop + 1;
   }
-
-  if (!changed) {
-    return value;
-  }
-
-  let parsedUrl: URL;
+  if (keep === query + 1) return value;
   try {
-    parsedUrl = new URL(value);
-  } catch {
-    return value;
-  }
-  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
-    return value;
-  }
+    const { protocol } = new URL(value);
+    if (protocol !== "http:" && protocol !== "https:") return value;
+  } catch { return value; }
 
-  const hasRetainedField = retainedFields.some((field) => field.length > 0);
-  const retainedQuery = hasRetainedField ? `?${retainedFields.join("&")}` : "";
-  return value.slice(0, queryStart) + retainedQuery + value.slice(queryEnd);
+  retained = keep > end ? retained.slice(0, -1) : retained + value.slice(keep, end);
+  return value.slice(0, query) + (/[^&]/.test(retained) ? "?" + retained : "") + value.slice(end);
 }
 
 export function normalizeSettings(value: Partial<Settings> | undefined): Settings {
@@ -133,9 +92,7 @@ export function buildPrompt(
   const targetUrl = settings.stripTrackingParameters === false
     ? url
     : stripCommonTrackingParameters(url);
-  const optionalText = settings.optionalText
-    .trim()
-    .replace(/\r\n?/g, "\n");
+  const optionalText = settings.optionalText.trim().replace(/\r\n?/g, "\n");
   if (!optionalText) {
     return targetUrl;
   }
